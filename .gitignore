@@ -42,3 +42,4 @@ terraform/*.tfvars
 crash.log
 override.tf
 override.tf.json
+gha-creds-*.json
