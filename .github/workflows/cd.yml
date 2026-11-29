@@ -1,0 +1,112 @@
+name: Deploy Cloud Run (Keyless WIF)
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      canary_percent:
+        description: "Traffic percentage routed to canary revision (10 for 90/10 split, 100 for full rollout)"
+        type: choice
+        default: "100"
+        options:
+          - "100"
+          - "10"
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: cloud-run-cd
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    env:
+      IMAGE_URI: "${{ vars.ARTIFACT_REGISTRY_URL }}/claims-triage:${{ github.sha }}"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Authenticate to Google Cloud (WIF)
+        uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_CI_SERVICE_ACCOUNT }}
+
+      - name: Set up Google Cloud SDK
+        uses: google-github-actions/setup-gcloud@v3
+        with:
+          project_id: ${{ vars.GCP_PROJECT_ID }}
+
+      - name: Configure Docker for Artifact Registry
+        run: gcloud auth configure-docker "${{ vars.GCP_REGION }}-docker.pkg.dev" --quiet
+
+      - name: Build and verify non-root container image
+        run: |
+          docker build -t "$IMAGE_URI" .
+          docker run --rm --entrypoint id "$IMAGE_URI" | grep -q "uid=10001"
+
+      - name: Pre-push container vulnerability scan (Trivy)
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: image
+          image-ref: ${{ env.IMAGE_URI }}
+          severity: HIGH,CRITICAL
+          exit-code: "1"
+          ignore-unfixed: true
+
+      - name: Push container image to Artifact Registry
+        run: docker push "$IMAGE_URI"
+
+      - name: Deploy to Cloud Run
+        run: |
+          if [ "${{ inputs.canary_percent }}" = "10" ]; then
+            gcloud run deploy "${{ vars.CLOUD_RUN_SERVICE }}" \
+              --image="$IMAGE_URI" \
+              --region="${{ vars.GCP_REGION }}" \
+              --platform=managed \
+              --execution-environment=gen2 \
+              --service-account="${{ vars.GCP_SERVING_SERVICE_ACCOUNT }}" \
+              --no-allow-unauthenticated \
+              --min-instances=0 \
+              --max-instances=1 \
+              --cpu=1 \
+              --memory=512Mi \
+              --port=8080 \
+              --add-volume="name=model-artifacts,type=cloud-storage,bucket=${{ vars.GCS_BUCKET }},readonly=true" \
+              --add-volume-mount="volume=model-artifacts,mount-path=/app/gcs-artifacts" \
+              --set-env-vars="CLAIMS_ARTIFACTS_DIR=/app/gcs-artifacts/models/${{ vars.MODEL_VERSION }},DEPLOY_RUN_ID=${{ github.run_id }}" \
+              --no-traffic \
+              --tag=canary \
+              --quiet
+
+            gcloud run services update-traffic "${{ vars.CLOUD_RUN_SERVICE }}" \
+              --region="${{ vars.GCP_REGION }}" \
+              --to-tags=canary=10 \
+              --quiet
+          else
+            gcloud run deploy "${{ vars.CLOUD_RUN_SERVICE }}" \
+              --image="$IMAGE_URI" \
+              --region="${{ vars.GCP_REGION }}" \
+              --platform=managed \
+              --execution-environment=gen2 \
+              --service-account="${{ vars.GCP_SERVING_SERVICE_ACCOUNT }}" \
+              --no-allow-unauthenticated \
+              --min-instances=0 \
+              --max-instances=1 \
+              --cpu=1 \
+              --memory=512Mi \
+              --port=8080 \
+              --add-volume="name=model-artifacts,type=cloud-storage,bucket=${{ vars.GCS_BUCKET }},readonly=true" \
+              --add-volume-mount="volume=model-artifacts,mount-path=/app/gcs-artifacts" \
+              --set-env-vars="CLAIMS_ARTIFACTS_DIR=/app/gcs-artifacts/models/${{ vars.MODEL_VERSION }},DEPLOY_RUN_ID=${{ github.run_id }}" \
+              --quiet
+
+            gcloud run services update-traffic "${{ vars.CLOUD_RUN_SERVICE }}" \
+              --region="${{ vars.GCP_REGION }}" \
+              --to-latest \
+              --quiet
+          fi
