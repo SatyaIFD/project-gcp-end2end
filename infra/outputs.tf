@@ -18,6 +18,11 @@ output "drift_service_account_email" {
   value       = google_service_account.drift_job.email
 }
 
+output "drift_scheduler_service_account_email" {
+  description = "Service account email used to invoke the scheduled Cloud Run drift detection job."
+  value       = google_service_account.drift_scheduler.email
+}
+
 output "artifacts_bucket_name" {
   description = "GCS bucket name storing MLOps artifacts and datasets."
   value       = google_storage_bucket.mlops_artifacts.name

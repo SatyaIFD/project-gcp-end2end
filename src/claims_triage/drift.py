@@ -4,16 +4,19 @@ from __future__ import annotations
 
 import argparse
 import csv
+import http.client
 import json
+import re
 from collections import Counter
 from collections.abc import Sequence
 from datetime import UTC, datetime
+from http import HTTPStatus
 from pathlib import Path
 from typing import Literal
 
 import numpy as np
 from numpy.typing import NDArray
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from scipy import stats as scipy_stats  # type: ignore[import-untyped]
 
 from claims_triage.features import (
@@ -31,6 +34,17 @@ MIN_BIN_EDGES: int = 2
 
 PSI_WARNING_THRESHOLD: float = 0.10
 PSI_ALERT_THRESHOLD: float = 0.25
+
+_BQ_IDENT_PATTERN: re.Pattern[str] = re.compile(r"^[A-Za-z0-9_-]+$")
+DEFAULT_BQ_LOCATION: str = "us-central1"
+DEFAULT_BQ_MAX_BYTES_BILLED: int = 104_857_600
+METADATA_TIMEOUT_SECONDS: int = 5
+BQ_TIMEOUT_SECONDS: int = 30
+BQ_TIMEOUT_MS: int = 30_000
+
+_METADATA_HOST: str = "metadata.google.internal"
+_METADATA_SA_PATH: str = "/computeMetadata/v1/instance/service-accounts/default/token"
+_BQ_HOST: str = "bigquery.googleapis.com"
 
 DriftStatus = Literal["OK", "WARNING", "DRIFT_ALERT"]
 FeatureType = Literal["numeric", "categorical"]
@@ -67,6 +81,154 @@ class DriftReport(BaseModel):
     drifted_features: list[str]
     max_psi: float = Field(ge=0.0)
     features: list[FeatureDriftMetric]
+
+
+class BigQueryTarget(BaseModel):
+    """Validated BigQuery destination for persisting drift reports."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    project_id: str = Field(min_length=1)
+    dataset_id: str = Field(min_length=1)
+    table_id: str = Field(min_length=1)
+    location: str = Field(default=DEFAULT_BQ_LOCATION, min_length=1)
+    max_bytes_billed: int = Field(default=DEFAULT_BQ_MAX_BYTES_BILLED, gt=0)
+
+    @field_validator("project_id", "dataset_id", "table_id")
+    @classmethod
+    def _validate_identifier(cls, value: str) -> str:
+        """Allow only safe alphanumeric, underscore, and hyphen characters."""
+        if not _BQ_IDENT_PATTERN.match(value):
+            msg = f"Invalid BigQuery identifier: {value!r}"
+            raise ValueError(msg)
+        return value
+
+
+def _fetch_gcp_metadata_token() -> str:
+    """Fetch a short-lived access token from the GCE/Cloud Run metadata server."""
+    conn = http.client.HTTPConnection(_METADATA_HOST, timeout=METADATA_TIMEOUT_SECONDS)
+    try:
+        conn.request(
+            "GET",
+            _METADATA_SA_PATH,
+            headers={"Metadata-Flavor": "Google"},
+        )
+        response = conn.getresponse()
+        raw_body = response.read().decode("utf-8")
+        if response.status != HTTPStatus.OK:
+            msg = (
+                f"Metadata token request failed with HTTP {response.status}: {raw_body}"
+            )
+            raise RuntimeError(msg)
+    finally:
+        conn.close()
+
+    payload = json.loads(raw_body)
+    token = payload.get("access_token") if isinstance(payload, dict) else None
+    if not isinstance(token, str) or not token:
+        msg = "Metadata token response missing valid 'access_token'."
+        raise RuntimeError(msg)
+    return token
+
+
+def _build_query_payload(
+    report: DriftReport, target: BigQueryTarget
+) -> dict[str, object]:
+    """Build BigQuery jobs.query payload with named parameters."""
+    table_ref = f"`{target.project_id}.{target.dataset_id}.{target.table_id}`"
+    query = " ".join(
+        [
+            "INSERT INTO",
+            table_ref,
+            "(run_timestamp_utc, reference_rows, current_rows, overall_status, max_psi,"
+            " drifted_features_json, report_json)",
+            "VALUES (TIMESTAMP(@run_timestamp_utc), @reference_rows, @current_rows,"
+            " @overall_status, @max_psi, @drifted_features_json, @report_json)",
+        ]
+    )
+
+    query_parameters: list[dict[str, object]] = [
+        {
+            "name": "run_timestamp_utc",
+            "parameterType": {"type": "STRING"},
+            "parameterValue": {"value": report.run_timestamp_utc},
+        },
+        {
+            "name": "reference_rows",
+            "parameterType": {"type": "INT64"},
+            "parameterValue": {"value": str(report.reference_rows)},
+        },
+        {
+            "name": "current_rows",
+            "parameterType": {"type": "INT64"},
+            "parameterValue": {"value": str(report.current_rows)},
+        },
+        {
+            "name": "overall_status",
+            "parameterType": {"type": "STRING"},
+            "parameterValue": {"value": report.overall_status},
+        },
+        {
+            "name": "max_psi",
+            "parameterType": {"type": "FLOAT64"},
+            "parameterValue": {"value": str(report.max_psi)},
+        },
+        {
+            "name": "drifted_features_json",
+            "parameterType": {"type": "STRING"},
+            "parameterValue": {"value": json.dumps(report.drifted_features)},
+        },
+        {
+            "name": "report_json",
+            "parameterType": {"type": "STRING"},
+            "parameterValue": {"value": report.model_dump_json()},
+        },
+    ]
+
+    return {
+        "query": query,
+        "useLegacySql": False,
+        "location": target.location,
+        "maximumBytesBilled": str(target.max_bytes_billed),
+        "timeoutMs": BQ_TIMEOUT_MS,
+        "parameterMode": "NAMED",
+        "queryParameters": query_parameters,
+    }
+
+
+def write_report_to_bigquery(
+    report: DriftReport,
+    target: BigQueryTarget,
+    access_token: str | None = None,
+) -> None:
+    """Insert a DriftReport row into BigQuery via the REST jobs.query endpoint."""
+    token = access_token if access_token is not None else _fetch_gcp_metadata_token()
+    payload_json = json.dumps(_build_query_payload(report, target))
+    path = f"/bigquery/v2/projects/{target.project_id}/queries"
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Content-Type": "application/json",
+    }
+
+    conn = http.client.HTTPSConnection(_BQ_HOST, timeout=BQ_TIMEOUT_SECONDS)
+    try:
+        conn.request("POST", path, body=payload_json, headers=headers)
+        response = conn.getresponse()
+        raw_body = response.read().decode("utf-8")
+    finally:
+        conn.close()
+
+    if not (HTTPStatus.OK <= response.status < HTTPStatus.MULTIPLE_CHOICES):
+        msg = f"BigQuery query failed with HTTP {response.status}: {raw_body}"
+        raise RuntimeError(msg)
+
+    response_body = json.loads(raw_body)
+    if (
+        not isinstance(response_body, dict)
+        or response_body.get("jobComplete") is not True
+    ):
+        msg = f"BigQuery job did not complete cleanly: {raw_body}"
+        raise RuntimeError(msg)
 
 
 def _psi_from_proportions(
@@ -330,12 +492,57 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         default=None,
         help="Optional file path to write the JSON drift report.",
     )
+    parser.add_argument(
+        "--bq-project",
+        type=str,
+        default=None,
+        help="Optional GCP project ID for BigQuery drift persistence.",
+    )
+    parser.add_argument(
+        "--bq-dataset",
+        type=str,
+        default=None,
+        help="Optional BigQuery dataset ID for drift persistence.",
+    )
+    parser.add_argument(
+        "--bq-table",
+        type=str,
+        default=None,
+        help="Optional BigQuery table ID for drift persistence.",
+    )
+    parser.add_argument(
+        "--bq-location",
+        type=str,
+        default=DEFAULT_BQ_LOCATION,
+        help=f"BigQuery query location (default: {DEFAULT_BQ_LOCATION}).",
+    )
     return parser.parse_args(argv)
+
+
+def _resolve_bigquery_target(args: argparse.Namespace) -> BigQueryTarget | None:
+    """Build BigQueryTarget if BigQuery flags are supplied, or None for offline mode."""
+    bq_values = (args.bq_project, args.bq_dataset, args.bq_table)
+    if all(val is None for val in bq_values):
+        return None
+    if not all(val is not None and val != "" for val in bq_values):
+        msg = (
+            "Partial BigQuery configuration: --bq-project, --bq-dataset, and "
+            "--bq-table must all be provided together."
+        )
+        raise ValueError(msg)
+
+    return BigQueryTarget(
+        project_id=args.bq_project,
+        dataset_id=args.bq_dataset,
+        table_id=args.bq_table,
+        location=args.bq_location,
+    )
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI entrypoint for running drift detection and printing JSON."""
     args = _parse_args(argv)
+    bq_target = _resolve_bigquery_target(args)
     report = compute_drift_report(
         reference_csv=args.reference,
         current_csv=args.current,
@@ -345,6 +552,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.output_json is not None:
         args.output_json.parent.mkdir(parents=True, exist_ok=True)
         args.output_json.write_text(formatted_json + "\n", encoding="utf-8")
+
+    if bq_target is not None:
+        write_report_to_bigquery(report, bq_target)
 
     print(formatted_json)
     return 0
