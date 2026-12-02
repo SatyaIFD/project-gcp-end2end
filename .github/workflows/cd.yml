@@ -3,6 +3,13 @@ name: Deploy Cloud Run (Keyless WIF)
 on:
   push:
     branches: [main]
+    paths:
+      - 'src/**'
+      - 'pyproject.toml'
+      - 'uv.lock'
+      - 'Dockerfile'
+      - '.dockerignore'
+      - '.github/workflows/cd.yml'
   workflow_dispatch:
     inputs:
       canary_percent:
@@ -110,3 +117,20 @@ jobs:
               --to-latest \
               --quiet
           fi
+
+      - name: Deploy Cloud Run Drift Job
+        if: ${{ inputs.canary_percent != '10' }}
+        run: |
+          gcloud run jobs deploy "${{ vars.CLOUD_RUN_DRIFT_JOB }}" \
+            --image="$IMAGE_URI" \
+            --region="${{ vars.GCP_REGION }}" \
+            --service-account="${{ vars.GCP_DRIFT_SERVICE_ACCOUNT }}" \
+            --cpu=1 \
+            --memory=512Mi \
+            --max-retries=0 \
+            --task-timeout=120s \
+            --add-volume="name=model-artifacts,type=cloud-storage,bucket=${{ vars.GCS_BUCKET }},readonly=true" \
+            --add-volume-mount="volume=model-artifacts,mount-path=/app/gcs-artifacts" \
+            --command="/app/.venv/bin/python" \
+            --args="-m,claims_triage.drift,--reference,/app/gcs-artifacts/datasets/claims_train.csv,--current,/app/gcs-artifacts/datasets/claims_drift.csv,--bq-project,${{ vars.GCP_PROJECT_ID }},--bq-dataset,${{ vars.BQ_DATASET }},--bq-table,drift_reports,--bq-location,${{ vars.GCP_REGION }}" \
+            --quiet
