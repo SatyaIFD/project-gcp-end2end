@@ -71,12 +71,13 @@ Build and run the hardened non-root Phase 3 Docker container locally with read-o
   - [`docs/data-governance.md`](docs/data-governance.md) — Synthetic data design, zero-PII guarantees, class imbalance, and drift injection.
   - [`docs/runbook-and-finops.md`](docs/runbook-and-finops.md) — Budget alerts, operational triage, and `terraform destroy` teardown runbook.
   - [`docs/known-limitations.md`](docs/known-limitations.md) — Explicit engineering tradeoffs and scope boundaries.
-- **Architectural Decision Records (`docs/decisions/` — 5 ADRs):**
+- **Architectural Decision Records (`docs/decisions/` — 6 ADRs):**
   - [`001-use-case-synthetic-data-and-finops-architecture.md`](docs/decisions/001-use-case-synthetic-data-and-finops-architecture.md)
   - [`002-multi-repo-documentation-mirror-and-devsecops-gates.md`](docs/decisions/002-multi-repo-documentation-mirror-and-devsecops-gates.md)
   - [`003-deterministic-synthetic-generator-and-schema-contract.md`](docs/decisions/003-deterministic-synthetic-generator-and-schema-contract.md)
   - [`004-leakage-free-pipeline-pr-auc-gate-and-artifact-integrity.md`](docs/decisions/004-leakage-free-pipeline-pr-auc-gate-and-artifact-integrity.md)
   - [`005-fastapi-verified-serving-and-nonroot-multistage-docker.md`](docs/decisions/005-fastapi-verified-serving-and-nonroot-multistage-docker.md)
+  - [`006-terraform-wif-cloud-run-canary-and-bqml-baseline.md`](docs/decisions/006-terraform-wif-cloud-run-canary-and-bqml-baseline.md)
 - **Operational Hurdles & Root-Cause Logs (`docs/hurdles/` — 6 Hurdles):**
   - [`001-revoked-trivy-action-tag-and-dependabot-pr-ordering.md`](docs/hurdles/001-revoked-trivy-action-tag-and-dependabot-pr-ordering.md)
   - [`002-column-transformer-object-dtype-and-ruff-skew.md`](docs/hurdles/002-column-transformer-object-dtype-and-ruff-skew.md)
