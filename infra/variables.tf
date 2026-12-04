@@ -26,3 +26,15 @@ variable "bq_dataset_id" {
   type        = string
   default     = "claims_triage"
 }
+
+variable "drift_job_name" {
+  description = "Name of the Cloud Run v2 drift detection job invoked by Cloud Scheduler."
+  type        = string
+  default     = "claims-triage-drift-job"
+}
+
+variable "drift_schedule" {
+  description = "Cron schedule for the weekly drift check in UTC (default: Monday 06:00 UTC)."
+  type        = string
+  default     = "0 6 * * 1"
+}
