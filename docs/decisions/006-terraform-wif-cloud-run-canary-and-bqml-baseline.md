@@ -1,7 +1,7 @@
-# ADR 006: Free-Tier Terraform IaC, Keyless WIF CD, BQML Baseline & Serverless Drift Monitoring
+# ADR 006: Free-Tier Terraform IaC, Keyless WIF CD, BQML Baseline & Automated Drift Monitoring
 
-- **Status:** Accepted (Live & Verified in `us-central1`; Cloud Scheduler Terraform binding next)
-- **Date:** 2026-12-02
+- **Status:** Accepted (Live & Verified in `us-central1`)
+- **Date:** 2026-12-04
 
 ## Context
 
@@ -11,7 +11,7 @@ Phase 4 moves the verified Phase 2 `HistGradientBoostingClassifier` (`0.8887` ho
 
 ### 1. Co-Located Free-Tier Terraform IaC & Defense-in-Depth IAM (`infra/`)
 
-- Provisioned `33` live GCP resources in `us-central1` (zero cross-region egress) with zero Terraform drift verified via `terraform plan -detailed-exitcode`.
+- Provisioned `35` live GCP resources in `us-central1` (zero cross-region egress) with zero Terraform drift verified via `terraform plan -detailed-exitcode`.
 - Enforced strict separation of duties across four dedicated service accounts (`claims-triage-ci`, `claims-triage-serving`, `claims-triage-drift`, `claims-triage-scheduler`) using additive `*_iam_member` bindings only and zero user-managed JSON keys.
 - Neutralized legacy default permissions by revoking `roles/editor` from `862331503448-compute@developer.gserviceaccount.com`, disabling that service account, and disabling four unused billable APIs (`compute.googleapis.com`, `oslogin.googleapis.com`, `containerregistry.googleapis.com`, `backupdr.googleapis.com`).
 - Hardened `gs://claims-triage-mlops-mlops-artifacts` with `public_access_prevention = "enforced"`, Uniform Bucket-Level Access, object versioning, and 3-version archival pruning (`980.13 KiB` total datasets and v0.1.0 model bundle).
@@ -20,7 +20,7 @@ Phase 4 moves the verified Phase 2 `HistGradientBoostingClassifier` (`0.8887` ho
 
 - Locked `google_iam_workload_identity_pool_provider.github_provider` at Google STS to `assertion.repository == 'SatyaIFD/project-gcp-end2end' && assertion.ref == 'refs/heads/main'`, blocking unmerged branches and forks from minting GCP tokens.
 - Exported all 12 deployment parameters dynamically into GitHub Repository Variables from `terraform output`, eliminating hardcoded GCP identifiers in workflow YAML.
-- Added a pre-push Trivy `HIGH,CRITICAL` image gate, non-root `uid=10001` assertion, an Artifact Registry 2-version cleanup policy (`304.991 MB` vs. `500 MB` Always Free cap), and an `on.push.paths` filter so docs-only or Terraform-only merges never trigger redundant container builds.
+- Added a pre-push Trivy `HIGH,CRITICAL` image gate, non-root `uid=10001` assertion, an Artifact Registry 2-version cleanup policy (`304.991 MB` vs. `500 MB` Always Free cap), and an `on.push.paths` filter verified to skip redundant Docker builds on docs-only and Terraform-only merges.
 
 ### 3. Parameterized BigQuery ML Baseline vs. Custom Model (`sql/bqml_baseline.sql`)
 
@@ -39,10 +39,15 @@ Phase 4 moves the verified Phase 2 `HistGradientBoostingClassifier` (`0.8887` ho
 
 - Implemented numeric PSI, two-sample KS tests, and categorical PSI using only Python stdlib, `numpy`, `scipy`, and `pydantic` (`42/42` unit tests, `90.92%` coverage, `mypy --strict`, zero Bandit issues, zero `#nosec`, zero new container dependencies).
 - Persisted drift reports into DAY-partitioned `claims_triage.drift_reports` via stdlib `http.client` calling BigQuery's `jobs.query` REST endpoint with `parameterMode = "NAMED"`, strict regex identifier validation with backtick quoting, and `maximumBytesBilled = "104857600"`.
-- Live Cloud Run Job execution (`claims-triage-drift-job-mlmcs`, `47.19s`) persisted a verified `DRIFT_ALERT` row (`2026-12-02 04:37:10 UTC`, `max_psi = 0.9159`) flagging all three shifted features (`processing_age_hours` `0.9159`, `claim_amount` `0.4933`, `auth_doc_verified` `0.4063`) with zero false positives on the five stable features.
+- Verified live execution `claims-triage-drift-job-mlmcs` persisted a `DRIFT_ALERT` row (`2026-12-02 04:37:10 UTC`, `max_psi = 0.9159`) flagging all three shifted features (`processing_age_hours` `0.9159`, `claim_amount` `0.4933`, `auth_doc_verified` `0.4063`) with zero false positives on the five stable features.
+
+### 6. Weekly Automated Cloud Scheduler Trigger & Job-Scoped IAM (`infra/drift_monitoring.tf`)
+
+- Bound `roles/run.invoker` exclusively on `claims-triage-drift-job` (via `google_cloud_run_v2_job_iam_member`) to `claims-triage-scheduler`, isolating trigger privileges from `claims-triage-api`, GCS, and BigQuery.
+- Provisioned `claims-triage-weekly-drift` (`0 6 * * 1` UTC — 1 of 3 Always Free Tier jobs/month) targeting `run.googleapis.com/v2/.../jobs/claims-triage-drift-job:run` with an OAuth2 token and Cloud Scheduler's native zero-retry default (see Hurdle 007).
+- Live smoke test via `gcloud scheduler jobs run` triggered `claims-triage-drift-job-xvs9c` under `claims-triage-scheduler` at `2026-12-04 04:33:29 UTC` and persisted verified `DRIFT_ALERT` row #2 into BigQuery `claims_triage.drift_reports` at `04:33:52 UTC` (`23s` end-to-end).
 
 ## Consequences
 
-- **Positive:** Complete end-to-end production MLOps loop running on GCP Always Free Tier with zero static secrets, zero public exposure, deterministic SHA-256 model loading, and SQL-queryable drift telemetry.
+- **Positive:** Complete end-to-end production MLOps loop running autonomously on GCP Always Free Tier with zero static secrets, zero public exposure, deterministic SHA-256 model loading, zero Terraform drift across `35` resources, and weekly SQL-queryable drift telemetry.
 - **Trade-Off:** Using BigQuery REST via `http.client` requires explicit parameter serialization and identifier validation instead of a high-level SDK, intentionally trading minor boilerplate for a lean `0`-CVE container footprint.
-- **Follow-Up:** Provision the job-scoped `roles/run.invoker` IAM binding and weekly Always Free Tier Cloud Scheduler job in `infra/drift_monitoring.tf`, then mirror updated documentation into `vraidaten.com`.
