@@ -70,6 +70,7 @@ MODEL_FILENAME: str = "model.joblib"
 METRICS_FILENAME: str = "metrics.json"
 HASH_CHUNK_BYTES: int = 65_536
 SHA256_HEX_LENGTH: int = 64
+HEX_CHARS: frozenset[str] = frozenset("0123456789abcdef")
 MIN_TRAINING_ROWS: int = 1
 JSON_INDENT: int = 2
 
@@ -363,6 +364,20 @@ def compute_file_sha256(file_path: Path) -> str:
     return hasher.hexdigest()
 
 
+def _normalize_and_validate_sha256(digest: str) -> str:
+    """Normalize and validate a SHA-256 hex string against format requirements."""
+    normalized = digest.strip().lower()
+    if len(normalized) != SHA256_HEX_LENGTH or not all(
+        ch in HEX_CHARS for ch in normalized
+    ):
+        msg = (
+            "Invalid expected SHA-256 digest: expected a 64-character hexadecimal "
+            f"string, got {digest!r}"
+        )
+        raise ArtifactIntegrityError(msg)
+    return normalized
+
+
 def save_model_artifacts(
     pipeline: Pipeline,
     report: EvaluationReport,
@@ -400,8 +415,11 @@ def save_model_artifacts(
     return metadata
 
 
-def load_verified_artifact(artifacts_dir: Path) -> tuple[Pipeline, ModelMetadata]:
-    """Validate path containment and SHA-256 digest before loading model artifact."""
+def load_verified_artifact(
+    artifacts_dir: Path,
+    expected_sha256: str | None = None,
+) -> tuple[Pipeline, ModelMetadata]:
+    """Validate path containment and SHA-256 digests before loading model artifact."""
     metrics_path = artifacts_dir / METRICS_FILENAME
     if not metrics_path.exists():
         msg = f"Model metadata manifest not found: {metrics_path}"
@@ -424,6 +442,15 @@ def load_verified_artifact(artifacts_dir: Path) -> tuple[Pipeline, ModelMetadata
             f"expected={metadata.model_sha256}, actual={actual_sha256}"
         )
         raise ArtifactIntegrityError(msg)
+
+    if expected_sha256 is not None:
+        normalized_expected = _normalize_and_validate_sha256(expected_sha256)
+        if not hmac.compare_digest(actual_sha256, normalized_expected):
+            msg = (
+                "Model artifact pinned SHA-256 mismatch: "
+                f"expected={normalized_expected}, actual={actual_sha256}"
+            )
+            raise ArtifactIntegrityError(msg)
 
     loaded = joblib.load(model_path)
     if not isinstance(loaded, Pipeline):

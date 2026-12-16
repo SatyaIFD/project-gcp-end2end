@@ -34,6 +34,9 @@ from claims_triage.train import (
 
 DEFAULT_ARTIFACTS_DIR: Path = Path("artifacts")
 ARTIFACTS_DIR_ENV_VAR: str = "CLAIMS_ARTIFACTS_DIR"
+EXPECTED_MODEL_SHA256_ENV_VAR: str = "EXPECTED_MODEL_SHA256"
+REQUIRE_PINNED_SHA256_ENV_VAR: str = "REQUIRE_PINNED_SHA256"
+TRUTHY_ENV_VALUES: frozenset[str] = frozenset({"1", "true", "yes"})
 SHA256_PREFIX_LENGTH: int = 12
 MS_PER_SECOND: float = 1000.0
 LATENCY_DECIMAL_PLACES: int = 3
@@ -72,21 +75,52 @@ def _resolve_artifacts_dir(artifacts_dir: Path | None) -> Path:
     return DEFAULT_ARTIFACTS_DIR
 
 
+def _resolve_expected_sha256(expected_sha256: str | None) -> str | None:
+    """Resolve out-of-band SHA-256 from explicit argument or environment variable."""
+    if expected_sha256 is not None:
+        return expected_sha256
+    env_digest = os.getenv(EXPECTED_MODEL_SHA256_ENV_VAR)
+    if env_digest is not None and env_digest.strip():
+        return env_digest
+    return None
+
+
+def _is_pinned_sha256_required() -> bool:
+    """Return True when `REQUIRE_PINNED_SHA256` enables fail-closed digest pinning."""
+    flag = os.getenv(REQUIRE_PINNED_SHA256_ENV_VAR, "").strip().lower()
+    return flag in TRUTHY_ENV_VALUES
+
+
 def _emit_json_log(level: int, payload: dict[str, object]) -> None:
     """Emit a single-line JSON log record for Cloud Logging `jsonPayload` ingestion."""
     LOGGER.log(level, json.dumps(payload, separators=(",", ":")))
 
 
-def create_app(artifacts_dir: Path | None = None) -> FastAPI:
+def create_app(
+    artifacts_dir: Path | None = None,
+    expected_sha256: str | None = None,
+) -> FastAPI:
     """Create a configured FastAPI application instance with isolated runtime state."""
     resolved_dir = _resolve_artifacts_dir(artifacts_dir)
+    pinned_sha256 = _resolve_expected_sha256(expected_sha256)
+    require_pinned_sha256 = _is_pinned_sha256_required()
     state = ModelState()
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         logging.basicConfig(level=logging.INFO, format="%(message)s")
         try:
-            pipeline, metadata = load_verified_artifact(resolved_dir)
+            if require_pinned_sha256 and pinned_sha256 is None:
+                msg = (
+                    f"{REQUIRE_PINNED_SHA256_ENV_VAR} is enabled, but no "
+                    f"{EXPECTED_MODEL_SHA256_ENV_VAR} digest was provided."
+                )
+                raise ArtifactIntegrityError(msg)
+
+            pipeline, metadata = load_verified_artifact(
+                resolved_dir,
+                expected_sha256=pinned_sha256,
+            )
         except (FileNotFoundError, ArtifactIntegrityError, ValueError) as exc:
             state.pipeline = None
             state.metadata = None

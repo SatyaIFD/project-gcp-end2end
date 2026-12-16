@@ -22,29 +22,42 @@ on:
 
 permissions:
   contents: read
-  id-token: write
 
 concurrency:
   group: cloud-run-cd
   cancel-in-progress: false
 
 jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
   deploy:
+    needs: ci
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
     env:
       IMAGE_URI: "${{ vars.ARTIFACT_REGISTRY_URL }}/claims-triage:${{ github.sha }}"
     steps:
+      - name: Verify pinned MODEL_SHA256 variable is configured
+        run: |
+          if [ -z "${{ vars.MODEL_SHA256 }}" ]; then
+            echo "ERROR: Repository variable MODEL_SHA256 must be set." >&2
+            exit 1
+          fi
+
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Authenticate to Google Cloud (WIF)
-        uses: google-github-actions/auth@v3
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
         with:
           workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
           service_account: ${{ vars.GCP_CI_SERVICE_ACCOUNT }}
 
       - name: Set up Google Cloud SDK
-        uses: google-github-actions/setup-gcloud@v3
+        uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
         with:
           project_id: ${{ vars.GCP_PROJECT_ID }}
 
@@ -57,7 +70,7 @@ jobs:
           docker run --rm --entrypoint id "$IMAGE_URI" | grep -q "uid=10001"
 
       - name: Pre-push container vulnerability scan (Trivy)
-        uses: aquasecurity/trivy-action@v0.36.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: image
           image-ref: ${{ env.IMAGE_URI }}
@@ -68,53 +81,110 @@ jobs:
       - name: Push container image to Artifact Registry
         run: docker push "$IMAGE_URI"
 
-      - name: Deploy to Cloud Run
+      - name: Deploy candidate Cloud Run revision (--no-traffic + startup probe)
+        id: deploy_revision
         run: |
           if [ "${{ inputs.canary_percent }}" = "10" ]; then
-            gcloud run deploy "${{ vars.CLOUD_RUN_SERVICE }}" \
-              --image="$IMAGE_URI" \
-              --region="${{ vars.GCP_REGION }}" \
-              --platform=managed \
-              --execution-environment=gen2 \
-              --service-account="${{ vars.GCP_SERVING_SERVICE_ACCOUNT }}" \
-              --no-allow-unauthenticated \
-              --min-instances=0 \
-              --max-instances=1 \
-              --cpu=1 \
-              --memory=512Mi \
-              --port=8080 \
-              --add-volume="name=model-artifacts,type=cloud-storage,bucket=${{ vars.GCS_BUCKET }},readonly=true" \
-              --add-volume-mount="volume=model-artifacts,mount-path=/app/gcs-artifacts" \
-              --set-env-vars="CLAIMS_ARTIFACTS_DIR=/app/gcs-artifacts/models/${{ vars.MODEL_VERSION }},DEPLOY_RUN_ID=${{ github.run_id }}" \
-              --no-traffic \
-              --tag=canary \
-              --quiet
+            REVISION_TAG="canary"
+          else
+            REVISION_TAG="candidate"
+          fi
 
+          gcloud run deploy "${{ vars.CLOUD_RUN_SERVICE }}" \
+            --image="$IMAGE_URI" \
+            --region="${{ vars.GCP_REGION }}" \
+            --platform=managed \
+            --execution-environment=gen2 \
+            --service-account="${{ vars.GCP_SERVING_SERVICE_ACCOUNT }}" \
+            --no-allow-unauthenticated \
+            --min-instances=0 \
+            --max-instances=1 \
+            --cpu=1 \
+            --memory=512Mi \
+            --port=8080 \
+            --startup-probe="httpGet.path=/health,httpGet.port=8080,initialDelaySeconds=5,periodSeconds=10,timeoutSeconds=5,failureThreshold=6" \
+            --add-volume="name=model-artifacts,type=cloud-storage,bucket=${{ vars.GCS_BUCKET }},readonly=true" \
+            --add-volume-mount="volume=model-artifacts,mount-path=/app/gcs-artifacts" \
+            --set-env-vars="CLAIMS_ARTIFACTS_DIR=/app/gcs-artifacts/models/${{ vars.MODEL_VERSION }},EXPECTED_MODEL_SHA256=${{ vars.MODEL_SHA256 }},REQUIRE_PINNED_SHA256=true,DEPLOY_RUN_ID=${{ github.run_id }}" \
+            --no-traffic \
+            --tag="$REVISION_TAG" \
+            --quiet
+
+          gcloud run services describe "${{ vars.CLOUD_RUN_SERVICE }}" \
+            --region="${{ vars.GCP_REGION }}" \
+            --format=json > /tmp/cloudrun-service.json
+
+          python3 - "$REVISION_TAG" << 'PYEOF' >> "$GITHUB_OUTPUT"
+          import json
+          import sys
+
+          tag = sys.argv[1]
+          svc = json.load(open("/tmp/cloudrun-service.json", encoding="utf-8"))
+          service_url = svc["status"]["url"]
+          revision_name = svc["status"]["latestCreatedRevisionName"]
+          tag_url = next(
+              (entry["url"] for entry in svc["status"].get("traffic", []) if entry.get("tag") == tag and entry.get("url")),
+              "",
+          )
+          if not tag_url:
+              raise RuntimeError(f"Could not resolve tagged URL for tag '{tag}'")
+          print(f"service_url={service_url}")
+          print(f"revision_name={revision_name}")
+          print(f"revision_tag={tag}")
+          print(f"tag_url={tag_url}")
+          PYEOF
+
+      - name: Mint OIDC ID token for private Cloud Run smoke check
+        id: mint_id_token
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_CI_SERVICE_ACCOUNT }}
+          token_format: id_token
+          id_token_audience: ${{ steps.deploy_revision.outputs.service_url }}
+          id_token_include_email: true
+
+      - name: Smoke-test tagged revision /health and pinned model digest
+        env:
+          ID_TOKEN: ${{ steps.mint_id_token.outputs.id_token }}
+          TAG_URL: ${{ steps.deploy_revision.outputs.tag_url }}
+          EXPECTED_SHA: ${{ vars.MODEL_SHA256 }}
+        run: |
+          HTTP_STATUS=$(curl -sS -o /tmp/health-body.json -w "%{http_code}" \
+            -H "Authorization: Bearer ${ID_TOKEN}" \
+            "${TAG_URL}/health")
+          cat /tmp/health-body.json
+          echo ""
+          if [ "$HTTP_STATUS" != "200" ]; then
+            echo "ERROR: Smoke test failed with HTTP $HTTP_STATUS" >&2
+            exit 1
+          fi
+          python3 - "$EXPECTED_SHA" << 'PYEOF'
+          import json
+          import sys
+
+          expected_prefix = sys.argv[1].strip().lower()[:12]
+          data = json.load(open("/tmp/health-body.json", encoding="utf-8"))
+          assert data.get("status") == "ok", f"Unexpected status: {data}"
+          assert data.get("model_loaded") is True, f"Model not loaded: {data}"
+          assert data.get("model_sha256_prefix") == expected_prefix, (
+              f"Digest prefix mismatch: got {data.get('model_sha256_prefix')} expected {expected_prefix}"
+          )
+          print(f"Verified /health OK with pinned digest prefix {expected_prefix}")
+          PYEOF
+
+      - name: Shift traffic to verified revision
+        run: |
+          if [ "${{ inputs.canary_percent }}" = "10" ]; then
             gcloud run services update-traffic "${{ vars.CLOUD_RUN_SERVICE }}" \
               --region="${{ vars.GCP_REGION }}" \
               --to-tags=canary=10 \
               --quiet
           else
-            gcloud run deploy "${{ vars.CLOUD_RUN_SERVICE }}" \
-              --image="$IMAGE_URI" \
-              --region="${{ vars.GCP_REGION }}" \
-              --platform=managed \
-              --execution-environment=gen2 \
-              --service-account="${{ vars.GCP_SERVING_SERVICE_ACCOUNT }}" \
-              --no-allow-unauthenticated \
-              --min-instances=0 \
-              --max-instances=1 \
-              --cpu=1 \
-              --memory=512Mi \
-              --port=8080 \
-              --add-volume="name=model-artifacts,type=cloud-storage,bucket=${{ vars.GCS_BUCKET }},readonly=true" \
-              --add-volume-mount="volume=model-artifacts,mount-path=/app/gcs-artifacts" \
-              --set-env-vars="CLAIMS_ARTIFACTS_DIR=/app/gcs-artifacts/models/${{ vars.MODEL_VERSION }},DEPLOY_RUN_ID=${{ github.run_id }}" \
-              --quiet
-
             gcloud run services update-traffic "${{ vars.CLOUD_RUN_SERVICE }}" \
               --region="${{ vars.GCP_REGION }}" \
-              --to-latest \
+              --to-revisions="${{ steps.deploy_revision.outputs.revision_name }}=100" \
+              --remove-tags=candidate \
               --quiet
           fi
 

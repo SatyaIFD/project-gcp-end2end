@@ -39,9 +39,9 @@ resource "google_artifact_registry_repository_iam_member" "ci_ar_writer" {
   member     = "serviceAccount:${google_service_account.ci_deployer.email}"
 }
 
-resource "google_storage_bucket_iam_member" "ci_gcs_object_admin" {
+resource "google_storage_bucket_iam_member" "ci_gcs_object_viewer" {
   bucket = google_storage_bucket.mlops_artifacts.name
-  role   = "roles/storage.objectAdmin"
+  role   = "roles/storage.objectViewer"
   member = "serviceAccount:${google_service_account.ci_deployer.email}"
 }
 
