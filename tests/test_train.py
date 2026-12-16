@@ -16,6 +16,7 @@ from claims_triage.train import (
     MIN_LIFT,
     MIN_METRIC,
     MODEL_FILENAME,
+    SHA256_HEX_LENGTH,
     ArtifactIntegrityError,
     QualityGateError,
     TriageThresholds,
@@ -29,6 +30,10 @@ from claims_triage.train import (
     save_model_artifacts,
     train_and_evaluate,
 )
+
+SAMPLE_COUNT: int = 1500
+CV_SPLITS: int = 3
+ALTERNATE_SHA256: str = "0" * SHA256_HEX_LENGTH
 
 
 def test_triage_thresholds_ordering_and_extra_forbid() -> None:
@@ -84,23 +89,21 @@ def test_evaluate_cv_pr_auc_rejects_invalid_splits() -> None:
 
 
 def test_baseline_and_candidate_cv_pr_auc_scores_realistic() -> None:
-    sample_count = 1500
-    cv_splits = 3
-    records = generate_claims(n_samples=sample_count, seed=DEFAULT_SEED)
+    records = generate_claims(n_samples=SAMPLE_COUNT, seed=DEFAULT_SEED)
     x_data, y_data = records_to_feature_matrix(records)
 
     baseline_score = evaluate_cv_pr_auc(
         build_baseline_pipeline(seed=DEFAULT_SEED),
         x_data,
         y_data,
-        n_splits=cv_splits,
+        n_splits=CV_SPLITS,
         seed=DEFAULT_SEED,
     )
     candidate_score = evaluate_cv_pr_auc(
         build_candidate_pipeline(seed=DEFAULT_SEED),
         x_data,
         y_data,
-        n_splits=cv_splits,
+        n_splits=CV_SPLITS,
         seed=DEFAULT_SEED,
     )
 
@@ -144,16 +147,14 @@ def test_calibrate_triage_thresholds_valid_and_fallbacks() -> None:
 
 
 def test_train_and_evaluate_returns_valid_report_and_fitted_pipeline() -> None:
-    sample_count = 1500
-    cv_splits = 3
     fresh_sample_count = 5
     fresh_seed = 99
-    records = generate_claims(n_samples=sample_count, seed=DEFAULT_SEED)
+    records = generate_claims(n_samples=SAMPLE_COUNT, seed=DEFAULT_SEED)
 
     pipeline, report = train_and_evaluate(
         records,
         seed=DEFAULT_SEED,
-        n_splits=cv_splits,
+        n_splits=CV_SPLITS,
         min_pr_auc_lift=MIN_LIFT,
         enforce_gate=True,
     )
@@ -175,31 +176,27 @@ def test_train_and_evaluate_returns_valid_report_and_fitted_pipeline() -> None:
 
 
 def test_train_and_evaluate_quality_gate_blocks_unmet_lift() -> None:
-    sample_count = 1500
-    cv_splits = 3
     strict_lift = 0.95
-    records = generate_claims(n_samples=sample_count, seed=DEFAULT_SEED)
+    records = generate_claims(n_samples=SAMPLE_COUNT, seed=DEFAULT_SEED)
 
     with pytest.raises(QualityGateError, match="quality gate"):
         train_and_evaluate(
             records,
             seed=DEFAULT_SEED,
-            n_splits=cv_splits,
+            n_splits=CV_SPLITS,
             min_pr_auc_lift=strict_lift,
             enforce_gate=True,
         )
 
 
 def test_train_and_evaluate_enforce_gate_false_records_failure() -> None:
-    sample_count = 1500
-    cv_splits = 3
     strict_lift = 0.95
-    records = generate_claims(n_samples=sample_count, seed=DEFAULT_SEED)
+    records = generate_claims(n_samples=SAMPLE_COUNT, seed=DEFAULT_SEED)
 
     pipeline, report = train_and_evaluate(
         records,
         seed=DEFAULT_SEED,
-        n_splits=cv_splits,
+        n_splits=CV_SPLITS,
         min_pr_auc_lift=strict_lift,
         enforce_gate=False,
     )
@@ -209,13 +206,11 @@ def test_train_and_evaluate_enforce_gate_false_records_failure() -> None:
 
 
 def test_save_and_load_verified_artifact_roundtrip(tmp_path: Path) -> None:
-    sample_count = 1500
-    cv_splits = 3
-    records = generate_claims(n_samples=sample_count, seed=DEFAULT_SEED)
+    records = generate_claims(n_samples=SAMPLE_COUNT, seed=DEFAULT_SEED)
     pipeline, report = train_and_evaluate(
         records,
         seed=DEFAULT_SEED,
-        n_splits=cv_splits,
+        n_splits=CV_SPLITS,
         min_pr_auc_lift=MIN_LIFT,
         enforce_gate=True,
     )
@@ -225,7 +220,7 @@ def test_save_and_load_verified_artifact_roundtrip(tmp_path: Path) -> None:
         pipeline,
         report,
         artifacts_dir,
-        training_rows=sample_count,
+        training_rows=SAMPLE_COUNT,
         seed=DEFAULT_SEED,
     )
 
@@ -241,14 +236,42 @@ def test_save_and_load_verified_artifact_roundtrip(tmp_path: Path) -> None:
     assert np.allclose(orig_probs, reloaded_probs)
 
 
-def test_load_verified_artifact_detects_tampering(tmp_path: Path) -> None:
-    sample_count = 1500
-    cv_splits = 3
-    records = generate_claims(n_samples=sample_count, seed=DEFAULT_SEED)
+def test_load_verified_artifact_accepts_normalized_expected_sha256(
+    tmp_path: Path,
+) -> None:
+    records = generate_claims(n_samples=SAMPLE_COUNT, seed=DEFAULT_SEED)
     pipeline, report = train_and_evaluate(
         records,
         seed=DEFAULT_SEED,
-        n_splits=cv_splits,
+        n_splits=CV_SPLITS,
+        min_pr_auc_lift=MIN_LIFT,
+        enforce_gate=True,
+    )
+
+    artifacts_dir = tmp_path / "artifacts"
+    metadata = save_model_artifacts(
+        pipeline,
+        report,
+        artifacts_dir,
+        training_rows=SAMPLE_COUNT,
+        seed=DEFAULT_SEED,
+    )
+
+    padded_uppercase_digest = f"  {metadata.model_sha256.upper()} \n"
+    reloaded_pipeline, reloaded_metadata = load_verified_artifact(
+        artifacts_dir,
+        expected_sha256=padded_uppercase_digest,
+    )
+    assert reloaded_metadata.model_sha256 == metadata.model_sha256
+    assert reloaded_pipeline is not None
+
+
+def test_load_verified_artifact_detects_tampering(tmp_path: Path) -> None:
+    records = generate_claims(n_samples=SAMPLE_COUNT, seed=DEFAULT_SEED)
+    pipeline, report = train_and_evaluate(
+        records,
+        seed=DEFAULT_SEED,
+        n_splits=CV_SPLITS,
         min_pr_auc_lift=MIN_LIFT,
         enforce_gate=True,
     )
@@ -258,7 +281,7 @@ def test_load_verified_artifact_detects_tampering(tmp_path: Path) -> None:
         pipeline,
         report,
         artifacts_dir,
-        training_rows=sample_count,
+        training_rows=SAMPLE_COUNT,
         seed=DEFAULT_SEED,
     )
 
@@ -270,14 +293,82 @@ def test_load_verified_artifact_detects_tampering(tmp_path: Path) -> None:
         load_verified_artifact(artifacts_dir)
 
 
-def test_load_verified_artifact_blocks_path_traversal(tmp_path: Path) -> None:
-    sample_count = 1500
-    cv_splits = 3
-    records = generate_claims(n_samples=sample_count, seed=DEFAULT_SEED)
+def test_load_verified_artifact_blocks_swapped_manifest_against_expected_sha256(
+    tmp_path: Path,
+) -> None:
+    records = generate_claims(n_samples=SAMPLE_COUNT, seed=DEFAULT_SEED)
     pipeline, report = train_and_evaluate(
         records,
         seed=DEFAULT_SEED,
-        n_splits=cv_splits,
+        n_splits=CV_SPLITS,
+        min_pr_auc_lift=MIN_LIFT,
+        enforce_gate=True,
+    )
+
+    artifacts_dir = tmp_path / "artifacts"
+    metadata = save_model_artifacts(
+        pipeline,
+        report,
+        artifacts_dir,
+        training_rows=SAMPLE_COUNT,
+        seed=DEFAULT_SEED,
+    )
+    original_sha256 = metadata.model_sha256
+
+    model_path = artifacts_dir / MODEL_FILENAME
+    with model_path.open("ab") as handle:
+        handle.write(b"tampered")
+    tampered_sha256 = compute_file_sha256(model_path)
+
+    metrics_path = artifacts_dir / METRICS_FILENAME
+    manifest_payload = json.loads(metrics_path.read_text(encoding="utf-8"))
+    manifest_payload["model_sha256"] = tampered_sha256
+    metrics_path.write_text(json.dumps(manifest_payload), encoding="utf-8")
+
+    with pytest.raises(ArtifactIntegrityError, match="pinned SHA-256 mismatch"):
+        load_verified_artifact(artifacts_dir, expected_sha256=original_sha256)
+
+
+def test_load_verified_artifact_rejects_mismatched_and_malformed_expected_sha256(
+    tmp_path: Path,
+) -> None:
+    records = generate_claims(n_samples=SAMPLE_COUNT, seed=DEFAULT_SEED)
+    pipeline, report = train_and_evaluate(
+        records,
+        seed=DEFAULT_SEED,
+        n_splits=CV_SPLITS,
+        min_pr_auc_lift=MIN_LIFT,
+        enforce_gate=True,
+    )
+
+    artifacts_dir = tmp_path / "artifacts"
+    metadata = save_model_artifacts(
+        pipeline,
+        report,
+        artifacts_dir,
+        training_rows=SAMPLE_COUNT,
+        seed=DEFAULT_SEED,
+    )
+    different_sha256 = (
+        ALTERNATE_SHA256
+        if metadata.model_sha256 != ALTERNATE_SHA256
+        else "1" * SHA256_HEX_LENGTH
+    )
+
+    with pytest.raises(ArtifactIntegrityError, match="pinned SHA-256 mismatch"):
+        load_verified_artifact(artifacts_dir, expected_sha256=different_sha256)
+
+    for malformed in ("", "   ", "not-a-valid-sha", "g" * 64, "abcd"):
+        with pytest.raises(ArtifactIntegrityError, match="Invalid expected SHA-256"):
+            load_verified_artifact(artifacts_dir, expected_sha256=malformed)
+
+
+def test_load_verified_artifact_blocks_path_traversal(tmp_path: Path) -> None:
+    records = generate_claims(n_samples=SAMPLE_COUNT, seed=DEFAULT_SEED)
+    pipeline, report = train_and_evaluate(
+        records,
+        seed=DEFAULT_SEED,
+        n_splits=CV_SPLITS,
         min_pr_auc_lift=MIN_LIFT,
         enforce_gate=True,
     )
@@ -287,7 +378,7 @@ def test_load_verified_artifact_blocks_path_traversal(tmp_path: Path) -> None:
         pipeline,
         report,
         artifacts_dir,
-        training_rows=sample_count,
+        training_rows=SAMPLE_COUNT,
         seed=DEFAULT_SEED,
     )
 
@@ -304,8 +395,7 @@ def test_cli_main_trains_saves_artifacts_and_logs_json(
     tmp_path: Path,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    sample_count = 1500
-    records = generate_claims(n_samples=sample_count, seed=DEFAULT_SEED)
+    records = generate_claims(n_samples=SAMPLE_COUNT, seed=DEFAULT_SEED)
     csv_path = tmp_path / "train.csv"
     write_claims_csv(records, csv_path)
     out_dir = tmp_path / "out_artifacts"
@@ -318,9 +408,9 @@ def test_cli_main_trains_saves_artifacts_and_logs_json(
                 "--output-dir",
                 str(out_dir),
                 "--n-splits",
-                "3",
+                str(CV_SPLITS),
                 "--min-pr-auc-lift",
-                "-1.0",
+                str(MIN_LIFT),
             ]
         )
 

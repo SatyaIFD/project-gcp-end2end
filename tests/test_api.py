@@ -11,10 +11,20 @@ import pytest
 from fastapi import status
 from fastapi.testclient import TestClient
 
-from claims_triage.api import SHA256_PREFIX_LENGTH, assign_triage_bucket, create_app
+from claims_triage.api import (
+    EXPECTED_MODEL_SHA256_ENV_VAR,
+    REQUIRE_PINNED_SHA256_ENV_VAR,
+    SHA256_PREFIX_LENGTH,
+    assign_triage_bucket,
+    create_app,
+)
 from claims_triage.generate import generate_claims
 from claims_triage.train import (
+    METRICS_FILENAME,
+    MODEL_FILENAME,
+    SHA256_HEX_LENGTH,
     TriageThresholds,
+    compute_file_sha256,
     save_model_artifacts,
     train_and_evaluate,
 )
@@ -31,6 +41,7 @@ SAMPLE_PROCESSING_AGE_HOURS: float = 12.0
 SAMPLE_RECONCILIATION_VARIANCE: float = 5.0
 SAMPLE_PRIOR_QA_FLAGS: int = 0
 SAMPLE_DOCUMENT_COUNT: int = 2
+MISMATCHED_SHA256: str = "0" * SHA256_HEX_LENGTH
 
 
 def _valid_claim_payload() -> dict[str, Any]:
@@ -154,6 +165,84 @@ def test_health_and_predict_with_verified_artifact(
     assert prediction_logs[0]["model_version"] == health_data["model_version"]
     assert prediction_logs[0]["triage_bucket"] == pred_data["triage_bucket"]
     assert "latency_ms" in prediction_logs[0]
+
+
+def test_expected_model_sha256_env_matching_returns_200(
+    trained_artifacts_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify `/health` returns 200 when `EXPECTED_MODEL_SHA256` matches artifact."""
+    actual_sha256 = compute_file_sha256(trained_artifacts_dir / MODEL_FILENAME)
+    monkeypatch.setenv(EXPECTED_MODEL_SHA256_ENV_VAR, actual_sha256)
+
+    app = create_app(trained_artifacts_dir)
+    with TestClient(app) as client:
+        health_response = client.get("/health")
+        assert health_response.status_code == status.HTTP_200_OK
+        assert health_response.json()["model_loaded"] is True
+
+
+def test_expected_model_sha256_env_mismatch_returns_503(
+    trained_artifacts_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify mismatched `EXPECTED_MODEL_SHA256` returns 503 on endpoints."""
+    actual_sha256 = compute_file_sha256(trained_artifacts_dir / MODEL_FILENAME)
+    different_sha256 = (
+        MISMATCHED_SHA256
+        if actual_sha256 != MISMATCHED_SHA256
+        else "1" * SHA256_HEX_LENGTH
+    )
+    monkeypatch.setenv(EXPECTED_MODEL_SHA256_ENV_VAR, different_sha256)
+
+    app = create_app(trained_artifacts_dir)
+    with TestClient(app) as client:
+        health_response = client.get("/health")
+        assert health_response.status_code == status.HTTP_503_SERVICE_UNAVAILABLE
+        assert health_response.json()["model_loaded"] is False
+
+        predict_response = client.post("/predict", json=_valid_claim_payload())
+        assert predict_response.status_code == status.HTTP_503_SERVICE_UNAVAILABLE
+
+
+def test_swapped_manifest_with_matching_pinned_sha256_returns_503(
+    trained_artifacts_dir: Path,
+) -> None:
+    """Verify updating both `model.joblib` and `metrics.json` fails pinned check."""
+    original_sha256 = compute_file_sha256(trained_artifacts_dir / MODEL_FILENAME)
+    model_path = trained_artifacts_dir / MODEL_FILENAME
+    with model_path.open("ab") as handle:
+        handle.write(b"tampered")
+    tampered_sha256 = compute_file_sha256(model_path)
+
+    metrics_path = trained_artifacts_dir / METRICS_FILENAME
+    manifest = json.loads(metrics_path.read_text(encoding="utf-8"))
+    manifest["model_sha256"] = tampered_sha256
+    metrics_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    app = create_app(trained_artifacts_dir, expected_sha256=original_sha256)
+    with TestClient(app) as client:
+        health_response = client.get("/health")
+        assert health_response.status_code == status.HTTP_503_SERVICE_UNAVAILABLE
+        assert health_response.json()["model_loaded"] is False
+
+
+def test_require_pinned_sha256_fails_closed_when_unset(
+    trained_artifacts_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify `REQUIRE_PINNED_SHA256=true` returns 503 when digest is missing."""
+    monkeypatch.setenv(REQUIRE_PINNED_SHA256_ENV_VAR, "true")
+    monkeypatch.delenv(EXPECTED_MODEL_SHA256_ENV_VAR, raising=False)
+
+    app = create_app(trained_artifacts_dir)
+    with TestClient(app) as client:
+        health_response = client.get("/health")
+        assert health_response.status_code == status.HTTP_503_SERVICE_UNAVAILABLE
+        assert health_response.json()["model_loaded"] is False
+
+        predict_response = client.post("/predict", json=_valid_claim_payload())
+        assert predict_response.status_code == status.HTTP_503_SERVICE_UNAVAILABLE
 
 
 def test_predict_rejects_pii_and_target_label_with_422(
