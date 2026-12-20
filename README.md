@@ -1,92 +1,93 @@
 # Google Cloud End-to-End MLOps: Claims & Transaction QA Triage
 
-End-to-end, cost-controlled Cloud ML and MLOps pipeline for **imbalanced claims/transaction exception detection and QA triage**, running live on a **$0/month steady-state Google Cloud Always Free Tier** architecture (`us-central1`).
+Cost-controlled GCP MLOps pipeline for **imbalanced claims and transaction exception detection**, running live on a **$0/month steady-state Always Free Tier** architecture in `us-central1`.
 
-- **Live Portfolio & Engineering Logbook:** [https://vraidaten.com/logbook/](https://vraidaten.com/logbook/)
-- **Author:** Satyajit Chakraborty (transitioning from 9.5 years in TCS financial services, UK pension, and US healthcare operations into Cloud Engineering, Cloud ML, and MLOps)
+- **Live Portfolio & Logbook:** [vraidaten.com/logbook](https://vraidaten.com/logbook/)
+- **Author:** Satyajit Chakraborty (Cloud Engineering, Cloud ML & MLOps)
 
-## End-to-End Architecture & Data Flow
+## Architecture Overview
 
 ```mermaid
 flowchart LR
-    subgraph P1["Phase 1: Zero-PII Data Layer"]
-        G["claims_triage.generate<br/>Seeded Generator + --drift"] --> V["Pydantic v2 ClaimRecord<br/>extra=forbid · Zero PII"]
-        V --> CSV["Validated CSV Datasets<br/>claims_train.csv / claims_drift.csv"]
-    end
+    G["Generate Zero-PII CSVs"] --> T["Train & Calibrate (PR-AUC Gate)"]
+    T --> GCS["GCS models/v0.2.0/ (SHA-256)"]
+    GCS -->|"Read-Only Mount + Digest Check"| CR["Cloud Run Gen 2 (FastAPI)"]
+    CR --> LOG["Cloud Logging (Zero-PII JSON)"]
+    GCS --> DRIFT["Weekly Cloud Run Drift Job (PSI/KS)"]
+    DRIFT --> BQ["BigQuery drift_reports"]
+```
 
-    subgraph P2["Phase 2: Leakage-Free ML & Quality Gate"]
-        CSV --> F["features.py<br/>inputs_to_feature_matrix + ColumnTransformer"]
-        F --> CV["5-Fold Stratified CV<br/>LogisticRegression vs HistGradientBoosting"]
-        CV --> QG{"Automated PR-AUC<br/>Promotion Gate"}
-        QG -->|"Pass + Val Calibration"| ART["GCS models/v0.2.0/<br/>model.joblib + metrics.json (SHA-256)"]
-    end
+## System at a Glance
 
-    subgraph P3["Phase 3: Hardened Serving Container (122.5 MB gz)"]
-        ART -->|"GCS FUSE Read-Only + Pinned SHA-256"| API["FastAPI Non-Root Container (UID 10001)<br/>GET /health · POST /predict"]
-        API --> LOG["Structured Zero-PII JSON Logs<br/>Cloud Logging jsonPayload"]
-    end
+| Layer | Implementation | Key Guardrail |
+| :--- | :--- | :--- |
+| **Data Contract** | Seeded synthetic QA generator (`generate.py`) | Strict Pydantic v2 `extra="forbid"`, zero PII, ~2% base rate |
+| **Model & Registry** | `HistGradientBoostingClassifier` (`v0.2.0`, `scikit-learn 1.10.0`) | 5-fold CV PR-AUC gate (`+0.157` lift, `0.889` ROC-AUC) |
+| **Artifact Security** | Out-of-band `EXPECTED_MODEL_SHA256` (`0a6ffb2d47f1`) | Constant-time SHA-256 check before `joblib.load()`; fail-closed `503` |
+| **Serving Runtime** | Non-root `python:3.13-slim` container (`uid=10001`) on Cloud Run Gen 2 | IAM-private, read-only GCS FUSE mount, `min=0`, `max=1` |
+| **CI/CD & IaC** | 35 Terraform resources (`infra/`), keyless WIF, SHA-pinned Actions | `needs: ci` CD gate, `--no-traffic` startup probe + OIDC `/health` check |
+| **Quality & Drift** | `ruff`, `mypy --strict`, `bandit`, `pip-audit`, Trivy, `pytest` | `98.60%` coverage (`67` tests); weekly PSI/KS drift job to BigQuery |
 
-    subgraph P4["Phase 4 (Live): Hardened GCP Free-Tier Deployment"]
-        API --> CR["Artifact Registry → Cloud Run Gen 2<br/>Health-Gated Canary · min=0 · max=1"]
-        CSV --> BQ["Cloud Storage → BigQuery & BQML<br/>+ Weekly Cloud Scheduler PSI/KS Drift Job"]
-    end
+## Serving API
 
-Architecture Highlights
-Data & Zero-PII Contract: Deterministic, seeded synthetic QA generator (src/claims_triage/generate.py) governed by strict Pydantic v2 ClaimInput / ClaimRecord schemas (extra="forbid") with realistic ~2% base imbalance and --drift covariate shift.
-Leakage-Free ML & Out-of-Band Artifact Integrity: Python 3.13 (uv) + scikit-learn 1.10.0 (LogisticRegression linear baseline vs. HistGradientBoostingClassifier candidate) wrapped inside a ColumnTransformer Pipeline, 60/20/20 stratified splitting, validation-only threshold calibration, PR-AUC promotion gate (+0.157 CV PR-AUC lift, 0.889 holdout ROC-AUC), and constant-time (hmac.compare_digest) verification against out-of-band pinned EXPECTED_MODEL_SHA256 (v0.2.0, prefix 0a6ffb2d47f1, ~319 KiB) before joblib.load().
-Hardened Containerized Serving: Multi-stage non-root python:3.13-slim Docker image (uid=10001, 122.5 MB gzip-compressed) serving IAM-private FastAPI /health and /predict on Cloud Run Gen 2 with read-only GCS FUSE mounts, fail-closed REQUIRE_PINNED_SHA256=true (503 on missing/tampered/mismatched artifacts), and ~4.5 ms warm inference latency.
-DevSecOps & Supply-Chain Security: Automated local (make all) and 40-char commit-SHA-pinned GitHub Actions (DevSecOps Pipeline) gates running ruff, mypy --strict, bandit, pip-audit, detect-secrets, pytest (>=80% floor, currently 98.60% across 67 tests), Terraform offline validation, non-root container UID verification, and Trivy filesystem + container image scanning (HIGH,CRITICAL).
-Live Cloud Deployment & Health-Gated CD (Phase 4): 35 zero-drift Terraform IaC resources (infra/), keyless GitHub OIDC Workload Identity Federation (WIF) locked to refs/heads/main, least-privilege claims-triage-ci GCS read-only IAM (roles/storage.objectViewer), workflow_call CI-gated CD (needs: ci), --no-traffic startup probes + WIF OIDC /health digest smoke checks before traffic shift (min-instances=0, max-instances=1), BigQuery ML baseline, and scheduled weekly PSI/KS drift detection.
-Serving API Reference
-Endpoint
-Method
-Purpose
-Guardrails & Status Codes
-/health
-GET
-Cloud Run startup and readiness probe verifying model load status, version, and 12-char SHA-256 prefix.
-200 OK when verified artifact matches metrics.json and pinned EXPECTED_MODEL_SHA256; fails closed with 503 Service Unavailable (status: "not_ready") if artifacts are missing, tampered, or mismatched.
-/predict
-POST
-Scores an 8-feature ClaimInput payload using the shared zero-skew feature pipeline and returns exception_probability plus triage_bucket (AUTO_PROCESS, STANDARD_QA, PRIORITY_ESCALATION).
-200 OK JSON response + zero-PII JSON telemetry log; 422 Unprocessable Content on out-of-range values, leaked is_exception, or unexpected PII fields (extra="forbid"); 503 if model is not loaded.
-Local Quickstart
-Run the full local DevSecOps quality and security suite:
+| Endpoint | Method | Purpose | Status Codes |
+| :--- | :--- | :--- | :--- |
+| `/health` | `GET` | Readiness probe returning model version and 12-char SHA-256 prefix | `200 OK` when verified; `503` if missing, tampered, or mismatched |
+| `/predict` | `POST` | Scores 8-feature `ClaimInput` into `AUTO_PROCESS`, `STANDARD_QA`, or `PRIORITY_ESCALATION` | `200 OK`; `422` on invalid/extra PII fields; `503` if unready |
 
-make all — Runs ruff, mypy --strict, bandit, pip-audit, detect-secrets, and pytest (>=80% coverage gate).
-Generate reproducible training and covariate-shifted evaluation datasets locally (output in data/, excluded from Git):
+## Local Quickstart
 
+Run the full DevSecOps suite (`ruff`, `mypy`, `bandit`, `pip-audit`, `detect-secrets`, `pytest`):
+
+```bash
+make all
+```
+
+Generate synthetic training and drifted datasets locally:
+
+```bash
 uv run --isolated python -m claims_triage.generate --n-samples 10000 --seed 42 --output data/claims_train.csv
 uv run --isolated python -m claims_triage.generate --n-samples 2000 --seed 99 --drift --output data/claims_drift.csv
-Run gated model training, threshold calibration, and SHA-256 artifact export locally (output in artifacts/, excluded from Git):
+```
 
+Train, calibrate thresholds, and export SHA-256 verified artifacts:
+
+```bash
 uv run --isolated python -m claims_triage.train --input data/claims_train.csv --output-dir artifacts --seed 42 --model-version 0.2.0
-Build and run the hardened non-root Docker container locally with read-only mounted verified artifacts:
+```
 
+Build and run the non-root serving container locally:
+
+```bash
 docker build -t claims-triage:local .
 docker run --rm -p 8080:8080 -v "$(pwd)/artifacts:/app/artifacts:ro" claims-triage:local
-Engineering Documentation Index (docs/)
-Core Specifications (6):
-docs/requirements.md — Functional, statistical, FinOps, and security specifications.
-docs/architecture.md — End-to-end topology, service boundaries, and IAM least-privilege map.
-docs/security-and-threat-model.md — Threat model, keyless auth, PII ban, and supply-chain controls.
-docs/data-governance.md — Synthetic data design, zero-PII guarantees, class imbalance, and drift injection.
-docs/runbook-and-finops.md — Budget alerts, ADR 007 model promotion/rollback, and infra/ teardown runbook.
-docs/known-limitations.md — Explicit engineering tradeoffs and scope boundaries.
-Architectural Decision Records (docs/decisions/ — 7 ADRs):
-001-use-case-synthetic-data-and-finops-architecture.md
-002-multi-repo-documentation-mirror-and-devsecops-gates.md
-003-deterministic-synthetic-generator-and-schema-contract.md
-004-leakage-free-pipeline-pr-auc-gate-and-artifact-integrity.md
-005-fastapi-verified-serving-and-nonroot-multistage-docker.md
-006-terraform-wif-cloud-run-canary-and-bqml-baseline.md
-007-pinned-model-digest-ci-cd-gate-and-health-gated-rollout.md
-Operational Hurdles & Root-Cause Logs (docs/hurdles/ — 8 Hurdles):
-001-revoked-trivy-action-tag-and-dependabot-pr-ordering.md
-002-column-transformer-object-dtype-and-ruff-skew.md
-003-symmetric-label-noise-and-pr-auc-collapse.md
-004-base-image-pip-vendored-sbom-cves-in-trivy-scan.md
-005-overnight-debian-libzstd-cve-in-trivy-container-gate.md
-006-default-compute-editor-sa-and-wif-branch-hardening.md
-007-cloud-scheduler-proto3-retry-config-drift.md
-008-sklearn-minor-version-pickle-skew-and-v020-promotion.md 
+```
+
+## Engineering Documentation (`docs/`)
+
+### Core Specifications (6)
+- [Requirements](docs/requirements.md) — Functional, statistical, FinOps, and security targets.
+- [Architecture](docs/architecture.md) — Cloud topology, data flow, and least-privilege IAM map.
+- [Security & Threat Model](docs/security-and-threat-model.md) — Zero-trust boundaries, supply chain, and mitigations.
+- [Data Governance](docs/data-governance.md) — Zero-PII synthetic design, imbalance, and drift injection.
+- [Runbook & FinOps](docs/runbook-and-finops.md) — Cost caps, model promotion, rollback, and teardown.
+- [Known Limitations](docs/known-limitations.md) — Explicit scope boundaries and tradeoffs.
+
+### Architectural Decision Records (7)
+- [ADR 001](docs/decisions/001-use-case-synthetic-data-and-finops-architecture.md) — Use case, synthetic data, and FinOps architecture
+- [ADR 002](docs/decisions/002-multi-repo-documentation-mirror-and-devsecops-gates.md) — Multi-repo doc mirror and DevSecOps gates
+- [ADR 003](docs/decisions/003-deterministic-synthetic-generator-and-schema-contract.md) — Deterministic generator and schema contract
+- [ADR 004](docs/decisions/004-leakage-free-pipeline-pr-auc-gate-and-artifact-integrity.md) — Leakage-free pipeline, PR-AUC gate, and artifact integrity
+- [ADR 005](docs/decisions/005-fastapi-verified-serving-and-nonroot-multistage-docker.md) — FastAPI serving and non-root multi-stage Docker
+- [ADR 006](docs/decisions/006-terraform-wif-cloud-run-canary-and-bqml-baseline.md) — Terraform, WIF, Cloud Run canary, and BQML baseline
+- [ADR 007](docs/decisions/007-pinned-model-digest-ci-cd-gate-and-health-gated-rollout.md) — Pinned model digest, CI-gated CD, and health-gated rollout
+
+### Operational Hurdles (8)
+- [Hurdle 001](docs/hurdles/001-revoked-trivy-action-tag-and-dependabot-pr-ordering.md) — Revoked Trivy action tag and Dependabot ordering
+- [Hurdle 002](docs/hurdles/002-column-transformer-object-dtype-and-ruff-skew.md) — ColumnTransformer object dtype and Ruff skew
+- [Hurdle 003](docs/hurdles/003-symmetric-label-noise-and-pr-auc-collapse.md) — Symmetric label noise and PR-AUC collapse
+- [Hurdle 004](docs/hurdles/004-base-image-pip-vendored-sbom-cves-in-trivy-scan.md) — Base image pip-vendored SBOM CVEs
+- [Hurdle 005](docs/hurdles/005-overnight-debian-libzstd-cve-in-trivy-container-gate.md) — Overnight Debian `libzstd` CVE in Trivy gate
+- [Hurdle 006](docs/hurdles/006-default-compute-editor-sa-and-wif-branch-hardening.md) — Default Compute SA cleanup and WIF branch lock
+- [Hurdle 007](docs/hurdles/007-cloud-scheduler-proto3-retry-config-drift.md) — Cloud Scheduler proto3 retry config drift
+- [Hurdle 008](docs/hurdles/008-sklearn-minor-version-pickle-skew-and-v020-promotion.md) — `scikit-learn` pickle skew and `v0.2.0` promotion
