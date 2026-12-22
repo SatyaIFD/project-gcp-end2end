@@ -14,6 +14,7 @@ from pydantic import ValidationError
 
 from claims_triage.drift import (
     DEFAULT_BQ_MAX_BYTES_BILLED,
+    PSI_ALERT_THRESHOLD,
     BigQueryTarget,
     DriftReport,
     _fetch_gcp_metadata_token,
@@ -735,3 +736,18 @@ def test_main_invokes_bigquery_writer_without_network(
         dataset_id=SAMPLE_BQ_DATASET,
         table_id=SAMPLE_BQ_TABLE,
     )
+
+
+def test_numeric_psi_two_unique_edges_binary_shift_alerts() -> None:
+    """Verify 2-edge binary features detect a 50% to 95% shift instead of 0.0."""
+    ref = np.array([0.0] * 50 + [1.0] * 50, dtype=np.float64)
+    cur_shifted = np.array([0.0] * 5 + [1.0] * 95, dtype=np.float64)
+    assert compute_numeric_psi(ref, ref) == 0.0
+    assert compute_numeric_psi(ref, cur_shifted) >= PSI_ALERT_THRESHOLD
+
+
+def test_numeric_psi_two_unique_edges_ceiling_inflated_shift_alerts() -> None:
+    """Verify 2-edge ceiling-inflated features detect downward mass shifts."""
+    ref = np.array([0.0] * 5 + [100.0] * 95, dtype=np.float64)
+    cur_shifted = np.array([0.0] * 50 + [100.0] * 50, dtype=np.float64)
+    assert compute_numeric_psi(ref, cur_shifted) >= PSI_ALERT_THRESHOLD

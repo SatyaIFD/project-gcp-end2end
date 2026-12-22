@@ -26,7 +26,7 @@ flowchart LR
 | **Artifact Security** | Out-of-band `EXPECTED_MODEL_SHA256` (`0a6ffb2d47f1`) | Constant-time SHA-256 check before `joblib.load()`; fail-closed `503` |
 | **Serving Runtime** | Non-root `python:3.13-slim` container (`uid=10001`) on Cloud Run Gen 2 | IAM-private, read-only GCS FUSE mount, `min=0`, `max=1` |
 | **CI/CD & IaC** | 35 Terraform resources (`infra/`), keyless WIF, SHA-pinned Actions | `needs: ci` CD gate, `--no-traffic` startup probe + OIDC `/health` check |
-| **Quality & Drift** | `ruff`, `mypy --strict`, `bandit`, `pip-audit`, Trivy, `pytest` | `98.60%` coverage (`67` tests); weekly PSI/KS drift job to BigQuery |
+| **Quality & Drift** | `ruff`, `mypy --strict`, `bandit`, `pip-audit`, Trivy, `pytest` | `98%+` coverage; weekly scheduled PSI/KS synthetic drift benchmark to BigQuery |
 
 ## Serving API
 
@@ -82,7 +82,7 @@ docker run --rm -p 8080:8080 -v "$(pwd)/artifacts:/app/artifacts:ro" claims-tria
 - [ADR 006](docs/decisions/006-terraform-wif-cloud-run-canary-and-bqml-baseline.md) — Terraform, WIF, Cloud Run canary, and BQML baseline
 - [ADR 007](docs/decisions/007-pinned-model-digest-ci-cd-gate-and-health-gated-rollout.md) — Pinned model digest, CI-gated CD, and health-gated rollout
 
-### Operational Hurdles (8)
+### Operational Hurdles (9)
 - [Hurdle 001](docs/hurdles/001-revoked-trivy-action-tag-and-dependabot-pr-ordering.md) — Revoked Trivy action tag and Dependabot ordering
 - [Hurdle 002](docs/hurdles/002-column-transformer-object-dtype-and-ruff-skew.md) — ColumnTransformer object dtype and Ruff skew
 - [Hurdle 003](docs/hurdles/003-symmetric-label-noise-and-pr-auc-collapse.md) — Symmetric label noise and PR-AUC collapse
@@ -91,3 +91,4 @@ docker run --rm -p 8080:8080 -v "$(pwd)/artifacts:/app/artifacts:ro" claims-tria
 - [Hurdle 006](docs/hurdles/006-default-compute-editor-sa-and-wif-branch-hardening.md) — Default Compute SA cleanup and WIF branch lock
 - [Hurdle 007](docs/hurdles/007-cloud-scheduler-proto3-retry-config-drift.md) — Cloud Scheduler proto3 retry config drift
 - [Hurdle 008](docs/hurdles/008-sklearn-minor-version-pickle-skew-and-v020-promotion.md) — `scikit-learn` pickle skew and `v0.2.0` promotion
+- [Hurdle 009](docs/hurdles/009-fastapi-nan-500-and-two-edge-psi-collapse.md) — FastAPI `NaN`/`Infinity` 500 crash and two-edge PSI collapse

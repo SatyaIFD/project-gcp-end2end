@@ -41,7 +41,7 @@ jobs:
 
       - name: Secret Scanning (detect-secrets)
         run: |
-          uvx detect-secrets scan --exclude-files 'uv\.lock|infra/\.terraform/|infra/terraform\.tfstate.*|infra/\.terraform\.lock\.hcl' > /tmp/ci-secrets.baseline
+          uvx detect-secrets==1.5.0 scan --exclude-files 'uv\.lock|infra/\.terraform/|infra/terraform\.tfstate.*|infra/\.terraform\.lock\.hcl' > /tmp/ci-secrets.baseline
           python3 -c '
           import json
           with open("/tmp/ci-secrets.baseline", encoding="utf-8") as f:
