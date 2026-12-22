@@ -59,7 +59,7 @@ DRIFT_AGE_SHAPE: float = 2.1
 DRIFT_AGE_SCALE: float = 28.0
 VERIFIED_RATE_DRIFT: float = 0.62
 
-# Risk log-odds model weights, noise, and label-flip rate (~3-4% base exception rate).
+# Risk log-odds model weights, noise, and label-flip rate (~1.9% base exception rate).
 BASE_LOGIT: float = -7.5
 LOGIT_CLIP_BOUND: float = 60.0
 GAUSSIAN_NOISE_STD: float = 1.05

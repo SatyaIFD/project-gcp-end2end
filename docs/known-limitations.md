@@ -11,3 +11,8 @@
 
 ## 4. Single-Region Non-HA Topology
 - All resources are pinned to `us-central1` for Always Free Tier compliance and zero egress fees; multi-region active-active failover is intentionally out of scope.
+
+## 5. Scheduled Drift Demo Input, Holdout Tail & Local Terraform State
+- **Static Drift Benchmark:** The weekly Cloud Scheduler job runs `claims_triage.drift` against the stored synthetic `claims_train.csv` and `claims_drift.csv` snapshots to demonstrate scheduled execution and BigQuery persistence at **$0/month**, rather than ingesting live production traffic.
+- **Priority Threshold Sample Size:** At the ~1.93% synthetic positive base rate, the `priority_escalation` threshold (`0.981`) is calibrated on validation and validated on 3 positive rows in the 2,000-row holdout split; real production deployments should recalibrate on larger labeled volumes.
+- **Local Terraform State:** `infra/terraform.tfstate` is maintained locally (excluded from Git via `.gitignore`) rather than in a remote GCS state backend for single-operator simplicity.

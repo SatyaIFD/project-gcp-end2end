@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+from http import HTTPStatus
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +16,7 @@ from claims_triage.api import (
     EXPECTED_MODEL_SHA256_ENV_VAR,
     REQUIRE_PINNED_SHA256_ENV_VAR,
     SHA256_PREFIX_LENGTH,
+    _emit_json_log,
     assign_triage_bucket,
     create_app,
 )
@@ -294,3 +296,40 @@ def test_tampered_artifact_fails_sha256_and_blocks_serving(
 
         predict_response = client.post("/predict", json=_valid_claim_payload())
         assert predict_response.status_code == status.HTTP_503_SERVICE_UNAVAILABLE
+
+
+@pytest.mark.parametrize("bad_value", ["NaN", "Infinity", "-Infinity"])
+def test_predict_rejects_non_finite_json_numbers_with_422(
+    trained_artifacts_dir: Path,
+    bad_value: str,
+) -> None:
+    """Verify non-finite JSON floats return 422 without echoing raw input."""
+    app = create_app(artifacts_dir=trained_artifacts_dir)
+    raw_payload = (
+        '{"claim_amount": '
+        + bad_value
+        + ', "processing_age_hours": 12.0, "reconciliation_variance": 5.0, '
+        '"prior_qa_flags": 0, "document_count": 2, "submission_channel": "portal", '
+        '"auth_doc_verified": true, "domain_type": "healthcare_claim"}'
+    )
+    with TestClient(app) as client:
+        response = client.post(
+            "/predict",
+            content=raw_payload,
+            headers={"content-type": "application/json"},
+        )
+    assert response.status_code == int(HTTPStatus.UNPROCESSABLE_ENTITY)
+    body = response.json()
+    assert "detail" in body
+    assert all("input" not in err for err in body["detail"])
+
+
+def test_emit_json_log_includes_cloud_logging_severity(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Verify structured JSON logs include top-level severity for Cloud Logging."""
+    with caplog.at_level(logging.INFO):
+        _emit_json_log(logging.ERROR, {"event": "probe_error"})
+    parsed = json.loads(caplog.records[-1].getMessage())
+    assert parsed["severity"] == "ERROR"
+    assert parsed["event"] == "probe_error"

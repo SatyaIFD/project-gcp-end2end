@@ -9,9 +9,11 @@ import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from http import HTTPStatus
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, status
+from fastapi import FastAPI, HTTPException, Request, status
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from sklearn.pipeline import Pipeline
 
@@ -93,7 +95,11 @@ def _is_pinned_sha256_required() -> bool:
 
 def _emit_json_log(level: int, payload: dict[str, object]) -> None:
     """Emit a single-line JSON log record for Cloud Logging `jsonPayload` ingestion."""
-    LOGGER.log(level, json.dumps(payload, separators=(",", ":")))
+    record: dict[str, object] = {
+        "severity": logging.getLevelName(level),
+        **payload,
+    }
+    LOGGER.log(level, json.dumps(record, separators=(",", ":")))
 
 
 def create_app(
@@ -151,6 +157,27 @@ def create_app(
         version=__version__,
         lifespan=lifespan,
     )
+
+    async def _validation_exception_handler(
+        _request: Request,
+        exc: Exception,
+    ) -> JSONResponse:
+        """Return RFC-compliant 422 JSON without echoing raw inputs or NaN/Inf."""
+        errors = exc.errors() if isinstance(exc, RequestValidationError) else []
+        sanitized_errors = [
+            {
+                "loc": err.get("loc"),
+                "msg": err.get("msg"),
+                "type": err.get("type"),
+            }
+            for err in errors
+        ]
+        return JSONResponse(
+            status_code=int(HTTPStatus.UNPROCESSABLE_ENTITY),
+            content={"detail": sanitized_errors},
+        )
+
+    app.add_exception_handler(RequestValidationError, _validation_exception_handler)
 
     @app.get("/health", response_model=HealthResponse)
     def health() -> HealthResponse | JSONResponse:

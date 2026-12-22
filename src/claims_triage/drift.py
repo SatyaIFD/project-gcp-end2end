@@ -31,6 +31,7 @@ DEFAULT_CURRENT_CSV: Path = Path("data/claims_drift.csv")
 DEFAULT_BINS: int = 10
 DEFAULT_EPS: float = 1e-6
 MIN_BIN_EDGES: int = 2
+MIN_HISTOGRAM_EDGES: int = 3
 
 PSI_WARNING_THRESHOLD: float = 0.10
 PSI_ALERT_THRESHOLD: float = 0.25
@@ -270,6 +271,20 @@ def compute_numeric_psi(
         shifted_share = float(np.mean(cur_arr != ref_const))
         ref_props = np.array([1.0 - eps, eps], dtype=np.float64)
         cur_props = np.array([1.0 - shifted_share, shifted_share], dtype=np.float64)
+        return _psi_from_proportions(ref_props, cur_props, eps)
+
+    if edges.size < MIN_HISTOGRAM_EDGES:
+        low, high = float(edges[0]), float(edges[1])
+        ref_at_low = float(np.mean(ref_arr <= low))
+        ref_at_high = float(np.mean(ref_arr >= high))
+        if ref_at_low >= ref_at_high:
+            ref_low = ref_at_low
+            cur_low = float(np.mean(cur_arr <= low))
+        else:
+            ref_low = float(np.mean(ref_arr < high))
+            cur_low = float(np.mean(cur_arr < high))
+        ref_props = np.array([ref_low, 1.0 - ref_low], dtype=np.float64)
+        cur_props = np.array([cur_low, 1.0 - cur_low], dtype=np.float64)
         return _psi_from_proportions(ref_props, cur_props, eps)
 
     edges = edges.copy()

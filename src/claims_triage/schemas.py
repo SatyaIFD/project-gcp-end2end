@@ -41,7 +41,7 @@ class ClaimInput(BaseModel):
 
     # Security invariant: fail closed on unmapped attributes to prevent accidental
     # PII leakage or target label leakage into downstream feature pipelines.
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     # Numeric operational signals
     claim_amount: float = Field(
@@ -98,7 +98,7 @@ class ClaimRecord(ClaimInput):
     strictly rejecting `is_exception` via `extra="forbid"` on `ClaimInput`.
     """
 
-    # Supervised classification target (~3-4% positive base rate)
+    # Supervised classification target (~1.9% positive base rate)
     is_exception: BinaryLabel = Field(
         description=(
             "Binary QA triage target: 1 if manual intervention is required, else 0."
@@ -109,7 +109,7 @@ class ClaimRecord(ClaimInput):
 class PredictionResponse(BaseModel):
     """Validated inference response payload for a scored claim record."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     exception_probability: float = Field(
         ge=MIN_PROBABILITY,
@@ -142,7 +142,7 @@ class PredictionResponse(BaseModel):
 class HealthResponse(BaseModel):
     """Validated health and model-readiness contract for the serving endpoint."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     status: Literal["ok", "not_ready"] = Field(
         description="Current readiness state of the inference service.",
