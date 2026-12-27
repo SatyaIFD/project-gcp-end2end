@@ -15,6 +15,18 @@ variable "github_repo" {
   default     = "SatyaIFD/project-gcp-end2end"
 }
 
+variable "github_repository_id" {
+  description = "Immutable numeric GitHub repository ID for Workload Identity Federation."
+  type        = string
+  default     = "1467288802"
+}
+
+variable "github_repository_owner_id" {
+  description = "Immutable numeric GitHub owner ID for Workload Identity Federation."
+  type        = string
+  default     = "141507181"
+}
+
 variable "artifact_repo_id" {
   description = "Artifact Registry Docker repository ID."
   type        = string

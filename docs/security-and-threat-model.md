@@ -16,3 +16,6 @@
 | **4. Vulnerable Dependencies** | Locked `uv.lock`, SHA-pinned Actions, Dependabot, `pip-audit`, `bandit`, non-root Docker (`uid=10001`), Trivy (`HIGH,CRITICAL`) |
 | **5. Accidental PII Storage** | 100% synthetic tabular data with zero identifiers and zero-PII JSON Cloud Logging |
 | **6. Model Tampering & Pickle Skew** | Read-only `claims-triage-ci` GCS IAM, fail-closed `EXPECTED_MODEL_SHA256` (`hmac.compare_digest`), `--no-traffic` `/health` gate, coupled `scikit-learn` retraining (`v0.2.0`) |
+
+### Immutable GitHub OIDC Identity Pinning
+- The WIF provider `attribute_condition` and `roles/iam.workloadIdentityUser` `principalSet` bind to immutable numeric GitHub claims (`assertion.repository_id == '1467288802'` and `assertion.repository_owner_id == '141507181'`) plus `assertion.ref == 'refs/heads/main'`, preventing repository-rename or account-squatting impersonation.
