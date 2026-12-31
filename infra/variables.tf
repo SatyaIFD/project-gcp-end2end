@@ -9,12 +9,6 @@ variable "region" {
   default     = "us-central1"
 }
 
-variable "github_repo" {
-  description = "GitHub repository in owner/repo format for Workload Identity Federation."
-  type        = string
-  default     = "SatyaIFD/project-gcp-end2end"
-}
-
 variable "github_repository_id" {
   description = "Immutable numeric GitHub repository ID for Workload Identity Federation."
   type        = string
