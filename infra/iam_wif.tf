@@ -51,19 +51,6 @@ resource "google_project_iam_member" "ci_run_developer" {
   member  = "serviceAccount:${google_service_account.ci_deployer.email}"
 }
 
-resource "google_project_iam_member" "ci_bq_job_user" {
-  project = var.project_id
-  role    = "roles/bigquery.jobUser"
-  member  = "serviceAccount:${google_service_account.ci_deployer.email}"
-}
-
-resource "google_bigquery_dataset_iam_member" "ci_bq_data_editor" {
-  project    = var.project_id
-  dataset_id = google_bigquery_dataset.claims_triage.dataset_id
-  role       = "roles/bigquery.dataEditor"
-  member     = "serviceAccount:${google_service_account.ci_deployer.email}"
-}
-
 # Scoped actAs so CI can attach runtime SAs to Cloud Run without broad impersonation
 resource "google_service_account_iam_member" "ci_act_as_serving" {
   service_account_id = google_service_account.serving_runtime.name
@@ -90,16 +77,17 @@ resource "google_project_iam_member" "serving_log_writer" {
   member  = "serviceAccount:${google_service_account.serving_runtime.email}"
 }
 
-# --- drift_job permissions (read-only GCS + dataset-scoped BQ write + BQ job + logs) ---
+# --- drift_job permissions (read-only GCS + table-scoped BQ write + BQ job + logs) ---
 resource "google_storage_bucket_iam_member" "drift_gcs_object_viewer" {
   bucket = google_storage_bucket.mlops_artifacts.name
   role   = "roles/storage.objectViewer"
   member = "serviceAccount:${google_service_account.drift_job.email}"
 }
 
-resource "google_bigquery_dataset_iam_member" "drift_bq_data_editor" {
+resource "google_bigquery_table_iam_member" "drift_bq_table_data_editor" {
   project    = var.project_id
   dataset_id = google_bigquery_dataset.claims_triage.dataset_id
+  table_id   = google_bigquery_table.drift_reports.table_id
   role       = "roles/bigquery.dataEditor"
   member     = "serviceAccount:${google_service_account.drift_job.email}"
 }

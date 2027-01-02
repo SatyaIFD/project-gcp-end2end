@@ -751,3 +751,47 @@ def test_numeric_psi_two_unique_edges_ceiling_inflated_shift_alerts() -> None:
     ref = np.array([0.0] * 5 + [100.0] * 95, dtype=np.float64)
     cur_shifted = np.array([0.0] * 50 + [100.0] * 50, dtype=np.float64)
     assert compute_numeric_psi(ref, cur_shifted) >= PSI_ALERT_THRESHOLD
+
+
+def test_bigquery_target_rejects_trailing_newline_hyphen_dataset_and_bad_location() -> (
+    None
+):
+    """Strict fullmatch blocks newline bypasses and invalid BQ identifiers."""
+    with pytest.raises(ValueError, match="Invalid BigQuery identifier"):
+        BigQueryTarget(
+            project_id="claims-triage-mlops\n",
+            dataset_id="claims_triage",
+            table_id="drift_reports",
+        )
+
+    with pytest.raises(ValueError, match="Invalid BigQuery identifier"):
+        BigQueryTarget(
+            project_id="claims-triage-mlops",
+            dataset_id="claims-triage",
+            table_id="drift_reports",
+        )
+
+    with pytest.raises(ValueError, match="Invalid BigQuery location"):
+        BigQueryTarget(
+            project_id="claims-triage-mlops",
+            dataset_id="claims_triage",
+            table_id="drift_reports",
+            location="us-central1\n",
+        )
+
+
+def test_drift_rejects_non_finite_numeric_values_and_psi() -> None:
+    """Non-finite CSV inputs, arrays, and PSI values raise ValueError."""
+    from claims_triage.drift import _extract_numeric_column, classify_psi
+
+    with pytest.raises(ValueError, match="Non-finite numeric value"):
+        _extract_numeric_column([{"claim_amount": "nan"}], "claim_amount")
+
+    with pytest.raises(ValueError, match="finite values"):
+        compute_numeric_psi(
+            np.array([1.0, 2.0, float("nan")], dtype=np.float64),
+            np.array([1.0, 2.0, 3.0], dtype=np.float64),
+        )
+
+    with pytest.raises(ValueError, match="finite non-negative float"):
+        classify_psi(float("nan"))

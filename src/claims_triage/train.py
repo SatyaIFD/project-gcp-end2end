@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import hmac
+import io
 import json
 import logging
 from collections.abc import Sequence
@@ -39,6 +40,7 @@ from claims_triage.features import (
 from claims_triage.schemas import ClaimRecord
 
 DEFAULT_SEED: int = 42
+MAX_MODEL_ARTIFACT_BYTES: int = 100 * 1024 * 1024
 DEFAULT_CV_SPLITS: int = 5
 MIN_CV_SPLITS: int = 2
 BASELINE_MAX_ITER: int = 1000
@@ -415,6 +417,44 @@ def save_model_artifacts(
     return metadata
 
 
+def _read_and_verify_model_bytes(
+    model_path: Path,
+    metadata_sha256: str,
+    *,
+    expected_sha256: str | None = None,
+    max_bytes: int = MAX_MODEL_ARTIFACT_BYTES,
+) -> bytes:
+    """Read model bytes once with a size cap and verify SHA-256 digests in memory."""
+    with model_path.open("rb") as handle:
+        raw_bytes = handle.read(max_bytes + 1)
+
+    if len(raw_bytes) > max_bytes:
+        msg = (
+            f"Model artifact exceeds maximum allowed size ({max_bytes} bytes): "
+            f"{model_path.name}"
+        )
+        raise ArtifactIntegrityError(msg)
+
+    actual_sha256 = hashlib.sha256(raw_bytes).hexdigest()
+    if not hmac.compare_digest(actual_sha256, metadata_sha256):
+        msg = (
+            "Model artifact SHA-256 mismatch: "
+            f"expected={metadata_sha256}, actual={actual_sha256}"
+        )
+        raise ArtifactIntegrityError(msg)
+
+    if expected_sha256 is not None:
+        normalized_expected = _normalize_and_validate_sha256(expected_sha256)
+        if not hmac.compare_digest(actual_sha256, normalized_expected):
+            msg = (
+                "Model artifact pinned SHA-256 mismatch: "
+                f"expected={normalized_expected}, actual={actual_sha256}"
+            )
+            raise ArtifactIntegrityError(msg)
+
+    return raw_bytes
+
+
 def load_verified_artifact(
     artifacts_dir: Path,
     expected_sha256: str | None = None,
@@ -435,24 +475,16 @@ def load_verified_artifact(
         msg = "Model path escapes artifacts directory."
         raise ArtifactIntegrityError(msg)
 
-    actual_sha256 = compute_file_sha256(model_path)
-    if not hmac.compare_digest(actual_sha256, metadata.model_sha256):
-        msg = (
-            "Model artifact SHA-256 mismatch: "
-            f"expected={metadata.model_sha256}, actual={actual_sha256}"
-        )
-        raise ArtifactIntegrityError(msg)
-
-    if expected_sha256 is not None:
-        normalized_expected = _normalize_and_validate_sha256(expected_sha256)
-        if not hmac.compare_digest(actual_sha256, normalized_expected):
-            msg = (
-                "Model artifact pinned SHA-256 mismatch: "
-                f"expected={normalized_expected}, actual={actual_sha256}"
-            )
-            raise ArtifactIntegrityError(msg)
-
-    loaded = joblib.load(model_path)
+    raw_bytes = _read_and_verify_model_bytes(
+        model_path,
+        metadata.model_sha256,
+        expected_sha256=expected_sha256,
+    )
+    try:
+        loaded = joblib.load(io.BytesIO(raw_bytes))
+    except Exception as exc:
+        msg = f"Failed to deserialize verified model artifact: {type(exc).__name__}"
+        raise ArtifactIntegrityError(msg) from exc
     if not isinstance(loaded, Pipeline):
         loaded_type = type(loaded).__name__
         msg = f"Deserialized artifact is not a sklearn Pipeline: {loaded_type}"

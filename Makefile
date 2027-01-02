@@ -2,7 +2,7 @@ GCP_PROJECT_ID ?= claims-triage-mlops
 GCP_REGION ?= us-central1
 GCS_BUCKET ?= $(GCP_PROJECT_ID)-mlops-artifacts
 BQ_DATASET ?= claims_triage
-MODEL_VERSION ?= v0.1.0
+MODEL_VERSION ?= v0.2.0
 BQ_MAX_BYTES_BILLED ?= 104857600
 
 .PHONY: lint typecheck security test all gcp-upload bq-load bqml-baseline
@@ -17,7 +17,7 @@ typecheck:
 security:
 	uv run --isolated bandit -c pyproject.toml -r src
 	uv run --isolated pip-audit
-	detect-secrets scan --exclude-files 'uv\.lock|infra/\.terraform/|infra/terraform\.tfstate.*|infra/\.terraform\.lock\.hcl' > .secrets.baseline
+	uvx detect-secrets==1.5.0 scan --exclude-files 'uv\.lock|infra/\.terraform/|infra/terraform\.tfstate.*|infra/\.terraform\.lock\.hcl' | python3 -c 'import json, sys; res = json.load(sys.stdin).get("results", {}); sys.exit(f"Potential secrets detected: {list(res)}" if res else 0)'
 
 test:
 	uv run --isolated pytest
