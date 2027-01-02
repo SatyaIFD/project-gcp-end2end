@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import time
 from collections.abc import AsyncIterator
@@ -127,7 +128,7 @@ def create_app(
                 resolved_dir,
                 expected_sha256=pinned_sha256,
             )
-        except (FileNotFoundError, ArtifactIntegrityError, ValueError) as exc:
+        except (OSError, ArtifactIntegrityError, ValueError) as exc:
             state.pipeline = None
             state.metadata = None
             state.load_error = str(exc)
@@ -209,6 +210,18 @@ def create_app(
         start_time = time.perf_counter()
         x_matrix = inputs_to_feature_matrix([claim])
         raw_prob = float(state.pipeline.predict_proba(x_matrix)[0, 1])
+        if not math.isfinite(raw_prob):
+            _emit_json_log(
+                logging.ERROR,
+                {
+                    "event": "prediction_non_finite_probability",
+                    "model_version": state.metadata.model_version,
+                },
+            )
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Model produced a non-finite probability.",
+            )
         clamped_prob = min(MAX_PROBABILITY, max(MIN_PROBABILITY, raw_prob))
         rounded_prob = round(clamped_prob, PROBABILITY_DECIMAL_PLACES)
 

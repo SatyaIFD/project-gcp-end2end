@@ -189,6 +189,7 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "fastapi" },
+    { name = "joblib" },
     { name = "numpy" },
     { name = "pydantic" },
     { name = "scikit-learn" },
@@ -211,6 +212,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "fastapi", specifier = ">=0.165.0" },
+    { name = "joblib", specifier = ">=1.5.0" },
     { name = "numpy", specifier = ">=2.5.5" },
     { name = "pydantic", specifier = ">=2.14.4" },
     { name = "scikit-learn", specifier = ">=1.9.1" },

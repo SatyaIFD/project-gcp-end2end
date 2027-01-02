@@ -18,4 +18,4 @@
 | **6. Model Tampering & Pickle Skew** | Read-only `claims-triage-ci` GCS IAM, fail-closed `EXPECTED_MODEL_SHA256` (`hmac.compare_digest`), `--no-traffic` `/health` gate, coupled `scikit-learn` retraining (`v0.2.0`) |
 
 ### Immutable GitHub OIDC Identity Pinning
-- The WIF provider `attribute_condition` and `roles/iam.workloadIdentityUser` `principalSet` bind to immutable numeric GitHub claims (`assertion.repository_id == '1467288802'` and `assertion.repository_owner_id == '141507181'`) plus `assertion.ref == 'refs/heads/main'`, preventing repository-rename or account-squatting impersonation.
+- The WIF provider `attribute_condition` enforces immutable numeric GitHub claims (`assertion.repository_id == '1467288802'` and `assertion.repository_owner_id == '141507181'`) plus `assertion.ref == 'refs/heads/main'` before federated token issuance, and the `roles/iam.workloadIdentityUser` `principalSet` scopes impersonation to `attribute.repository_id/1467288802`—preventing repository-rename or account-squatting impersonation.

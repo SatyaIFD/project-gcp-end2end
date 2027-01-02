@@ -420,3 +420,20 @@ def test_cli_main_trains_saves_artifacts_and_logs_json(
     log_payload = json.loads(caplog.records[-1].message)
     assert log_payload["event"] == "model_trained_and_saved"
     assert log_payload["model_sha256"] == metadata.model_sha256
+
+
+def test_read_and_verify_model_bytes_rejects_oversized_artifact(tmp_path: Path) -> None:
+    """Single-read verifier rejects artifacts exceeding the configured byte cap."""
+    from claims_triage.train import _read_and_verify_model_bytes
+
+    max_bytes = 16
+    artifact = tmp_path / "oversized.joblib"
+    payload = b"x" * (max_bytes + 1)
+    artifact.write_bytes(payload)
+
+    with pytest.raises(ArtifactIntegrityError, match="exceeds maximum allowed size"):
+        _read_and_verify_model_bytes(
+            artifact,
+            "0" * 64,
+            max_bytes=max_bytes,
+        )

@@ -6,6 +6,7 @@ import argparse
 import csv
 import http.client
 import json
+import math
 import re
 from collections import Counter
 from collections.abc import Sequence
@@ -36,7 +37,9 @@ MIN_HISTOGRAM_EDGES: int = 3
 PSI_WARNING_THRESHOLD: float = 0.10
 PSI_ALERT_THRESHOLD: float = 0.25
 
-_BQ_IDENT_PATTERN: re.Pattern[str] = re.compile(r"^[A-Za-z0-9_-]+$")
+_BQ_PROJECT_PATTERN: re.Pattern[str] = re.compile(r"\A[A-Za-z0-9_-]+\Z")
+_BQ_DATASET_TABLE_PATTERN: re.Pattern[str] = re.compile(r"\A[A-Za-z0-9_]+\Z")
+_BQ_LOCATION_PATTERN: re.Pattern[str] = re.compile(r"\A[A-Za-z0-9-]+\Z")
 DEFAULT_BQ_LOCATION: str = "us-central1"
 DEFAULT_BQ_MAX_BYTES_BILLED: int = 104_857_600
 METADATA_TIMEOUT_SECONDS: int = 5
@@ -64,9 +67,11 @@ class FeatureDriftMetric(BaseModel):
 
     feature_name: str = Field(min_length=1)
     feature_type: FeatureType
-    psi: float = Field(ge=0.0)
-    ks_statistic: float | None = Field(default=None, ge=0.0, le=1.0)
-    ks_p_value: float | None = Field(default=None, ge=0.0, le=1.0)
+    psi: float = Field(ge=0.0, allow_inf_nan=False)
+    ks_statistic: float | None = Field(
+        default=None, ge=0.0, le=1.0, allow_inf_nan=False
+    )
+    ks_p_value: float | None = Field(default=None, ge=0.0, le=1.0, allow_inf_nan=False)
     status: DriftStatus
 
 
@@ -80,7 +85,7 @@ class DriftReport(BaseModel):
     current_rows: int = Field(ge=0)
     overall_status: DriftStatus
     drifted_features: list[str]
-    max_psi: float = Field(ge=0.0)
+    max_psi: float = Field(ge=0.0, allow_inf_nan=False)
     features: list[FeatureDriftMetric]
 
 
@@ -95,12 +100,30 @@ class BigQueryTarget(BaseModel):
     location: str = Field(default=DEFAULT_BQ_LOCATION, min_length=1)
     max_bytes_billed: int = Field(default=DEFAULT_BQ_MAX_BYTES_BILLED, gt=0)
 
-    @field_validator("project_id", "dataset_id", "table_id")
+    @field_validator("project_id")
     @classmethod
-    def _validate_identifier(cls, value: str) -> str:
-        """Allow only safe alphanumeric, underscore, and hyphen characters."""
-        if not _BQ_IDENT_PATTERN.match(value):
+    def _validate_project_id(cls, value: str) -> str:
+        """Allow only safe BigQuery project ID characters without trailing newlines."""
+        if _BQ_PROJECT_PATTERN.fullmatch(value) is None:
             msg = f"Invalid BigQuery identifier: {value!r}"
+            raise ValueError(msg)
+        return value
+
+    @field_validator("dataset_id", "table_id")
+    @classmethod
+    def _validate_dataset_or_table_id(cls, value: str) -> str:
+        """Allow only alphanumeric and underscore characters for datasets and tables."""
+        if _BQ_DATASET_TABLE_PATTERN.fullmatch(value) is None:
+            msg = f"Invalid BigQuery identifier: {value!r}"
+            raise ValueError(msg)
+        return value
+
+    @field_validator("location")
+    @classmethod
+    def _validate_location(cls, value: str) -> str:
+        """Allow only alphanumeric and hyphen characters for BigQuery locations."""
+        if _BQ_LOCATION_PATTERN.fullmatch(value) is None:
+            msg = f"Invalid BigQuery location: {value!r}"
             raise ValueError(msg)
         return value
 
@@ -262,6 +285,10 @@ def compute_numeric_psi(
         msg = "Number of bins must be at least 1."
         raise ValueError(msg)
 
+    if not np.all(np.isfinite(ref_arr)) or not np.all(np.isfinite(cur_arr)):
+        msg = "Reference and current numeric arrays must contain only finite values."
+        raise ValueError(msg)
+
     quantiles = np.linspace(0.0, 1.0, bins + 1)
     raw_edges = np.quantile(ref_arr, quantiles)
     edges: NDArray[np.float64] = np.unique(raw_edges)
@@ -312,6 +339,10 @@ def compute_ks_test(
         msg = "Reference and current numeric arrays must be non-empty."
         raise ValueError(msg)
 
+    if not np.all(np.isfinite(ref_arr)) or not np.all(np.isfinite(cur_arr)):
+        msg = "Reference and current numeric arrays must contain only finite values."
+        raise ValueError(msg)
+
     result = scipy_stats.ks_2samp(ref_arr, cur_arr)
     statistic = float(result.statistic)
     p_value = float(result.pvalue)
@@ -352,6 +383,9 @@ def compute_categorical_psi(
 
 def classify_psi(psi: float) -> DriftStatus:
     """Map a PSI value to its standard MLOps drift status."""
+    if not math.isfinite(psi) or psi < 0.0:
+        msg = f"PSI must be a finite non-negative float, got {psi!r}."
+        raise ValueError(msg)
     if psi >= PSI_ALERT_THRESHOLD:
         return "DRIFT_ALERT"
     if psi >= PSI_WARNING_THRESHOLD:
@@ -401,7 +435,11 @@ def _extract_numeric_column(
         if raw == "":
             msg = f"Missing numeric value for feature '{col}'."
             raise ValueError(msg)
-        values.append(float(raw))
+        parsed = float(raw)
+        if not math.isfinite(parsed):
+            msg = f"Non-finite numeric value for feature '{col}': {raw!r}."
+            raise ValueError(msg)
+        values.append(parsed)
     return np.asarray(values, dtype=np.float64)
 
 

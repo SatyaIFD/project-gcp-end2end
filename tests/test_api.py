@@ -333,3 +333,43 @@ def test_emit_json_log_includes_cloud_logging_severity(
     parsed = json.loads(caplog.records[-1].getMessage())
     assert parsed["severity"] == "ERROR"
     assert parsed["event"] == "probe_error"
+
+
+def test_lifespan_fails_closed_on_corrupt_pickle(
+    trained_artifacts_dir: Path,
+) -> None:
+    """Corrupt pickle bytes with a matching SHA-256 fail closed with HTTP 503."""
+    model_path = trained_artifacts_dir / MODEL_FILENAME
+    metrics_path = trained_artifacts_dir / METRICS_FILENAME
+    model_path.write_bytes(b"not-a-valid-pickle-stream")
+
+    metrics = json.loads(metrics_path.read_text(encoding="utf-8"))
+    metrics["model_sha256"] = compute_file_sha256(model_path)
+    metrics_path.write_text(json.dumps(metrics), encoding="utf-8")
+
+    app = create_app(artifacts_dir=trained_artifacts_dir)
+    with TestClient(app) as client:
+        health = client.get("/health")
+        assert health.status_code == status.HTTP_503_SERVICE_UNAVAILABLE
+        pred = client.post("/predict", json=_valid_claim_payload())
+        assert pred.status_code == status.HTTP_503_SERVICE_UNAVAILABLE
+
+
+def test_predict_rejects_non_finite_probability(
+    trained_artifacts_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Non-finite model probabilities return HTTP 500 instead of AUTO_PROCESS."""
+    import numpy as np
+    from sklearn.pipeline import Pipeline
+
+    def _nan_predict_proba(self: Pipeline, x: object) -> object:
+        return np.array([[0.0, float("nan")]], dtype=np.float64)
+
+    monkeypatch.setattr(Pipeline, "predict_proba", _nan_predict_proba)
+
+    app = create_app(artifacts_dir=trained_artifacts_dir)
+    with TestClient(app) as client:
+        response = client.post("/predict", json=_valid_claim_payload())
+        assert response.status_code == status.HTTP_500_INTERNAL_SERVER_ERROR
+        assert "non-finite" in response.json()["detail"].lower()
